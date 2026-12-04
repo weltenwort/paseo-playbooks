@@ -59,8 +59,10 @@ function fakePaseo(dir: string) {
       },
     },
   };
+  const createdWorkspaces: Array<{ source: unknown }> = [];
+  const projects = { list: async () => ({ projects: [{ projectId: "p2", projectRootPath: dir, projectDisplayName: "Two" }] }) };
   const providers = { listModels: async (provider: string) => ({ provider, models: [{ id: "claude-haiku-5-5" }] }) };
-  return { paseo: { agents: { ref, list: async () => ({ entries: [] }) }, workspaces: { ref: () => ({ ...workspace, refresh: async () => workspace }) }, providers }, created, sent, archived };
+  return { paseo: { agents: { ref, list: async () => ({ entries: [] }) }, workspaces: { ref: () => ({ ...workspace, refresh: async () => workspace }), create: async (options: { source: unknown }) => (createdWorkspaces.push(options), { ...workspace, id: "ws-new", refresh: async () => workspace }) }, projects, providers }, created, createdWorkspaces, sent, archived };
 }
 
 async function setup(files: Record<string, string> = { "none.yaml": NONE }, defaults?: string) {
@@ -216,6 +218,20 @@ describe("manager.mode: none", () => {
     expect(started).toMatchObject({ status: "started", managerAgentId: "" });
     expect(store.get((started as { runId: string }).runId)!.steps.build!.status).toBe("running");
     expect(created).toHaveLength(1);
+  });
+
+  it("a project with no workspace starts in a new workspace made from its root checkout, even for a same-workspace request", async () => {
+    const { runtime, dir, createdWorkspaces } = await setup();
+    const started = await runtime.startFromPanel({ workspaceId: "", project: { id: "p2", root: dir }, playbook: "none", inputs: {}, force: false, sameWorkspace: true, agentId: "ignored" });
+    expect(started).toMatchObject({ status: "started", workspaceId: "ws-new", managerAgentId: "" });
+    expect(createdWorkspaces).toHaveLength(1);
+    expect(createdWorkspaces[0]!.source).toMatchObject({ kind: "worktree", cwd: dir, action: "branch-off" });
+  });
+
+  it("refuses a project that is not in the registry", async () => {
+    const { runtime, dir } = await setup();
+    await expect(runtime.startFromPanel({ workspaceId: "", project: { id: "other", root: dir }, playbook: "none", inputs: {}, force: false })).rejects.toThrow(/project not found/);
+    await expect(runtime.startFromPanel({ workspaceId: "", project: { id: "p2", root: "/etc" }, playbook: "none", inputs: {}, force: false })).rejects.toThrow(/project not found/);
   });
 
   it("a report recorded but not applied when the daemon stopped is applied after a restart", async () => {

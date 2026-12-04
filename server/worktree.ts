@@ -57,9 +57,9 @@ async function submodulePaths(dir: string): Promise<string[]> {
  * objects), else initialised in place. Anything else is left for the agents to init lazily.
  * On failure nothing is left behind.
  */
-export async function createWorktree(input: { workspaceDir: string; worktreesDir: string; runId: string; branch: string; isolation: Omit<Isolation, "allowGitlinkRemoval">; reuseBranch?: boolean }): Promise<CreatedWorktree> {
+export async function createWorktree(input: { workspaceDir: string; worktreesDir: string; runId: string; branch: string; isolation: Omit<Isolation, "allowGitlinkRemoval">; reuseBranch?: boolean; workspaceSnapshot?: string }): Promise<CreatedWorktree> {
   const dir = worktreePath(input.worktreesDir, input.runId);
-  const workspaceSnapshot = await checkoutSnapshot(input.workspaceDir);
+  const workspaceSnapshot = input.workspaceSnapshot ?? await checkoutSnapshot(input.workspaceDir);
   const base = input.isolation.base ?? (await defaultBranch(input.workspaceDir));
   if (!base) throw new Error(`cannot create a worktree: no base branch in ${input.workspaceDir}`);
   assertBranchName(base, "isolation.base");

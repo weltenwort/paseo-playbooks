@@ -34,6 +34,18 @@ async function oneRun(): Promise<Run> {
 }
 
 describe("burn rate limiting view", () => {
+  it("shows a project whose burn rate limiting is switched off as disabled, and does not count it as pacing (ADR 2026-12-01-project-limit-switches)", () => {
+    const on = buildQuotaLimitation({ projects: projectsOn, nowMs: NOW, views: [view()], runs: [], reservations: [] });
+    expect(on.projects[0]).not.toHaveProperty("disabled");
+    expect(on.providers[0]!.pacedBy).toEqual(["App"]);
+    expect(on.providers[0]!.windows[0]!.paces).toHaveLength(1);
+    const off = buildQuotaLimitation({ projects: [{ ...projectsOn[0]!, disabled: { burnRate: true, offHours: false } }], nowMs: NOW, views: [view()], runs: [], reservations: [] });
+    expect(off.projects[0]!.disabled).toEqual({ burnRate: true, offHours: false });
+    expect(off.projects[0]!.limits[0]!.pacing).toBe(true);
+    expect(off.providers[0]!.pacedBy).toEqual([]);
+    expect(off.providers[0]!.windows[0]!.paces).toEqual([]);
+  });
+
   it("tags an exempt run among the reservations and never lists it as held", async () => {
     const run = { ...(await oneRun()), quotaExempt: true };
     const out = buildQuotaLimitation({ projects: projectsOn, nowMs: NOW, views: [view()], runs: [run], reservations: [{ runId: "r1", est: { [windowKey("claude", "weekly")]: 5 }, spent: {}, endedAt: null }] });

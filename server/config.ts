@@ -1,10 +1,12 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { readFile, stat } from "./fsio";
+import { invalidateDisplayCache } from "./display-cache";
 import path from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { pluginDataDir } from "./data-dir";
-import { DEFAULT_REPO } from "../shared/repos";
+import { DEFAULT_REPO, GLOBAL_REPO } from "../shared/repos";
 import { parseDuration } from "../shared/vars";
 import { dayNumbers, parseClock, validTimezone, type ClosedHours } from "./closed-hours";
 
@@ -35,11 +37,21 @@ async function readConfigForWrite(file: string): Promise<Record<string, unknown>
   return value as Record<string, unknown>;
 }
 
+/** The parsed user config by file, with the stat it was read at: one stat tells whether it is still current (the plugin's own writes replace the file, so its inode changes). */
+const configCache = new Map<string, { signature: string; value: Record<string, unknown> }>();
+
 async function readConfig(file: string): Promise<Record<string, unknown>> {
   try {
+    const info = await stat(file);
+    const signature = `${info.ino}:${info.size}:${info.mtimeMs}`;
+    const known = configCache.get(file);
+    if (known?.signature === signature) return known.value;
     const value = parseYaml(await readFile(file, "utf8"));
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    const parsed = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    configCache.set(file, { signature, value: parsed });
+    return parsed;
   } catch {
+    configCache.delete(file);
     return {};
   }
 }
@@ -70,8 +82,17 @@ export async function readProjectDefault(projectId: string, file: string = userC
 }
 
 /**
+ * Whether the daemon-wide `@global` library is on for the project: `profiles.projects.<project>.global` of the user
+ * config. It is on unless that is exactly `false`, like `default`.
+ */
+export async function readProjectGlobal(projectId: string, file: string = userConfigFile()): Promise<boolean> {
+  const projects = asRecord(asRecord((await readConfig(file)).profiles).projects);
+  return !(Object.hasOwn(projects, projectId) && asRecord(projects[projectId]).global === false);
+}
+
+/**
  * Turns a profile on or off for a project, keeping the rest of the config; returns the project's new list of active
- * profiles. `default` is not a list entry: turning it off writes `default: false`, turning it on removes that key.
+ * profiles. `default` and `@global` are not list entries: turning one off writes `default: false` (`global: false`), turning it on removes that key.
  */
 export async function setProjectProfile(projectId: string, profile: string, active: boolean, file: string = userConfigFile()): Promise<string[]> {
   const config = await readConfigForWrite(file);
@@ -80,9 +101,10 @@ export async function setProjectProfile(projectId: string, profile: string, acti
   const projects = asRecord(profiles.projects);
   const entry = { ...asRecord(projects[projectId]) };
   let next = current;
-  if (profile === DEFAULT_REPO) {
-    if (active) delete entry.default;
-    else entry.default = false;
+  if (profile === DEFAULT_REPO || profile === GLOBAL_REPO) {
+    const key = profile === GLOBAL_REPO ? "global" : "default";
+    if (active) delete entry[key];
+    else entry[key] = false;
   } else {
     next = active ? [...new Set([...current, profile])] : current.filter((id) => id !== profile);
     entry.active = next;
@@ -175,6 +197,8 @@ async function writeConfig(file: string, config: Record<string, unknown>): Promi
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmp, stringifyYaml(config), "utf8");
   await rename(tmp, file);
+  configCache.delete(file);
+  invalidateDisplayCache(); // the playbook list, the Sidekick and the repository dropdowns depend on the user config
 }
 
 /** `event_core` of the user config (ADR 2026-11-12-event-core): the event log and its parity check. */

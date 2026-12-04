@@ -127,6 +127,14 @@ describe("queue.admit: loading", () => {
     expect(apply.playbook!.singleton!.stages[1]!.admit).toBeUndefined();
   });
 
+  it("reads `where` into the stage's admit and refuses an unknown one", async () => {
+    const { entries } = await loaded({ "apply.yaml": APPLY("{ script: admit.sh, poll: 10m, where: workspace }") });
+    const apply = entries.find((entry) => entry.id === "apply")!;
+    expect(apply.errors).toEqual([]);
+    expect(apply.playbook!.singleton!.stages[0]!.admit).toMatchObject({ where: "workspace" });
+    expect(await errorsOf(APPLY("{ script: admit.sh, poll: 10m, where: pod }"))).toMatch(/queue.admit.where/);
+  });
+
   it("accepts the staged_release example", async () => {
     const entry = (await loadPlaybooks(EXAMPLES)).entries.find((candidate) => candidate.id === "staged_release")!;
     expect(entry.errors).toEqual([]);

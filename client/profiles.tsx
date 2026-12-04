@@ -82,6 +82,7 @@ export function ProfilePicker(props: { theme: Theme; label: string; profiles: Pr
                   <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{profile.id}</Text>
                   <Text style={{ color: muted, fontSize: 11 }}>{t("detail.profiles.playbooks", { count: profile.playbooks })}</Text>
                   {locked ? <Text style={{ color: muted, fontSize: 11 }}>{t("detail.profiles.external")}</Text> : null}
+                  {profile.id === "@global" ? <Text style={{ color: muted, fontSize: 11 }}>· {t("detail.profiles.globalHint")}</Text> : null}
                 </Pressable>
                 );
               })}

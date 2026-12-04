@@ -31,7 +31,7 @@ legacy location: it is still read, as part of the default repository, but move i
 │       ├── role.yaml          # title, readonly, agent
 │       └── instructions.md    # the role's system prompt (required, non-empty)
 ├── sidekick/                  # optional: this project's Sidekick (see "The Sidekick")
-│   ├── sidekick.yaml          # sidekick: { provider, model, mode, thinking, watch }
+│   ├── sidekick.yaml          # project_playbooks_manager: { provider, model, mode, thinking, watch }
 │   └── instructions.md        # repo-specific instructions added to its built-in rules
 └── scripts/
     └── wait-pr-merged.sh      # optional: executables for script steps
@@ -57,19 +57,20 @@ legacy location: it is still read, as part of the default repository, but move i
   and start with a letter.
 - A playbook refers to a role by its directory name. Roles are shared by playbooks.
 
-## The Sidekick
+## Project Playbooks Manager
 
-A project may have one Sidekick: a coordinator agent shown in a column beside the Playbooks screen (one tab
-per project). It watches the project's runs, judges which decisions could be automated, and sends
-subagents to change the playbooks in pull requests that a human merges. Its prompt forbids it to edit files or run commands itself.
-It is defined by the `sidekick/` folder (a folder, so it never takes a playbook id: a playbook named
-`sidekick.yaml` and `sidekick/sidekick.yaml` coexist). Without that folder the project has no Sidekick, and
-its tab offers "Create the Sidekick files".
+Use the Playbooks dropdown to open a project's coordinator. On first use, Paseo creates a foreground
+workspace and starts the manager with the Sidekick coordinator prompt. The manager watches the project's
+runs and asks subagents to propose playbook changes in pull requests.
+
+Use the optional `sidekick/sidekick.yaml` and `sidekick/instructions.md` files to configure the manager
+and append repository instructions. Use `project_playbooks_manager:` in new YAML. Existing `sidekick:`
+blocks work with the same options. Projects without configuration use the built-in defaults.
 
 A Sidekick may also live in `profiles/<id>/sidekick/`. Only active profiles participate; the first
 alphabetically wins, ahead of the top-level folder, with warnings for ignored folders. Last comes the first
 external repository (config order) with a `sidekick/` folder: it is used only when the project has none. Use
-`sidekick: { tier: worker, subagents: { tier: worker } }` to resolve targets from the containing
+`project_playbooks_manager: { tier: worker, subagents: { tier: worker } }` to resolve targets from the containing
 repository/profile's `defaults/main.yaml`. Multi-entry tiers cannot have inline agent overrides.
 Profile `agent_rules` apply to the Sidekick and its subagent briefs. The Sidekick skips targets at
 the configured provider usage threshold and, on quota failure, moves through its tier followed by
@@ -81,7 +82,7 @@ not automatically replace those subagents.
 
 ```yaml
 # sidekick/sidekick.yaml (all fields optional)
-sidekick:
+project_playbooks_manager:
   model: claude-opus-5-5        # provider, model, mode, thinking: as an agent block
   watch: [gate.escalated, run.failed, run.manager_lost, step.waiting_manager_stuck, manager.question_pending, run.held, run.released]   # event types or globs, for this project's runs
   subagents: { provider: claude, model: claude-sonnet-5-5, mode: acceptEdits, archive_workspace: true, archive_after: 10m }   # what it creates for jobs (default claude / claude-sonnet-5-5; mode defaults to its own); archive_* : the hidden workspace of a finished subagent is archived after the grace period (default true / 10m)
@@ -92,7 +93,7 @@ sidekick:
 `sidekick.subagents.archive_workspace` / `archive_after`: a subagent the Sidekick created in its own new hidden worktree
 workspace is archived, with that workspace, `archive_after` (default 10m, at most 24h) after the Sidekick was told it finished,
 only if the workspace is not the project's root checkout, a run's or the Sidekick's own workspace, holds no other agent,
-nothing runs, and there are no uncommitted changes or unpushed commits (otherwise it is kept and the reason logged; the
+nothing runs, and there are no uncommitted changes (unpushed commits do not keep it) (otherwise it is kept and the reason logged; the
 pending archives survive a restart). The Sidekick creates that workspace with `create_workspace` (isolation worktree,
 background true) and never calls `create_agent` without a `workspaceId`.
 
@@ -135,8 +136,9 @@ role:                  # defaults for agent steps, in the shape of a step's `rol
 workspace:             # what happens to the workspace a run created with newWorkspace
   archive: on_end      # never (default) | on_end: archive it when the run completes or is canceled
   keep_failed: true    # keep it when the run failed or lost its manager (default true)
-  archive_with_run: true   # archiving a run also archives the workspace it created, when safe: no uncommitted/unpushed work (default true)
-  title: "Ship {ticket}"   # title of that workspace, {input} filled from the run's inputs (default "<playbook title>: <first input>"; an unfilled placeholder keeps the default)
+  archive_with_run: true   # archiving a run also archives the workspace it created, when safe: no uncommitted changes (default true)
+  title: "Ship {ticket}"   # title of that workspace, {input} filled from the run's inputs, {input|pr} turns PR URLs into owner/repo#n (default "<playbook title>: <first input>"; an unfilled placeholder keeps the default)
+  metadata: { "kubernetes-sandbox.execution": { connectionId: standard, profile: docker, privileged: true } }   # passed as `metadata` when the run creates its workspace (new workspace, fan-out child, scheduled start); read by other plugins; string keys, JSON values, no templates, <= 20 keys and 4 KB; the defaults file's keys are merged under the playbook's
   archive_after: 6h        # archive the workspace of a completed/canceled run this long after it ended; never = off (default 6h)
 auto_archive:          # archive a finished run and its manager, restartable with restart_run (off by default)
   enabled: true        # default false
@@ -255,7 +257,12 @@ waiting inside the turn with a bounded foreground poll, never on a Monitor, back
 command or timer).
 
 A `readonly` role may still run commands (tests, linters) but must leave tracked files,
-the index and HEAD unchanged; build output in ignored files is fine.
+the index and HEAD unchanged; build output in ignored files is fine. The git reads of the guard are
+retried (3 tries, 200 ms then 600 ms apart, 30 s each); if the checkout still cannot be read at the end
+of the step, the attempt fails as an infrastructure error (`infra_unreadable_checkout`, detail "the
+checkout could not be read"), not as a violation, and the step is retried without using one of its
+`retries` (3 times per step at most). If the starting snapshot cannot be read, the step runs with the
+guard not armed and the run history says so (`guard_not_armed`).
 
 ## A playbook
 
@@ -269,6 +276,8 @@ workspace: { archive: on_end }             # optional: overrides defaults/main.y
 permissions: { on_request: escalate }      # optional: overrides defaults/main.yaml's permissions block (authorize | escalate | deny)
 isolation: { mode: worktree, submodules: none }  # optional: each run works in its own git worktree (see "Isolated runs"); the string form `isolation: worktree` also works
 hidden: false                              # optional: true moves it to the panel's collapsed "Hidden playbooks" section (for one meant as a sub-playbook or after-task; also left out of the Run Playbook form; it can still be started from the panel section or by start_playbook)
+groups:                                    # optional, presentation only: neighbouring steps the Runs panel folds into one column (see "Step groups")
+  - { id: build, title: Build and check, steps: [implement, review] }
 
 inputs:                                    # the Start form; the manager fills them from chat
   request: { type: string, required: true, description: What to change }
@@ -378,10 +387,13 @@ several lines:
 | `role.agent` | Step-level agent settings, or `{ tier: <name> }` (a tier of `defaults/main.yaml`) with fields that override it. |
 | `gate.question` | Required: the message shown on the gate. |
 | `gate.decider` | Who decides the gate besides a human in the panel: `{ by: human \| manager \| role, role: <id> }` (default `{ by: human }`). See "Who decides a gate". |
-| `gate.choices` | The buttons, in order. Each key is an outcome, with `label`, `comment: none \| optional \| required` and `color: primary \| neutral \| success \| warning \| danger` (theme colours; default primary for the first, neutral for the others). Without `choices`, the default Reject is `danger`. |
+| `gate.choices` | The buttons, in order. Each key is an outcome, with `label`, `comment: none \| optional \| required` and `color: primary \| neutral \| success \| warning \| danger` (theme colours; default primary for the first, neutral for the others). A `label` may use the same templates as `gate.question` (`{{ playbook.inputs.<name> }}`, `{{ steps.<id>.outputs.<name> }}`), rendered when the gate opens; if a reference is unset or empty the declared text is kept. Without `choices`, the default Reject is `danger`. |
 | `script.run` | Required: an executable of `scripts/` (see "Script steps"). |
 | `script.poll` | Rerun the script this often (`30s`, `1m`) while it exits with 75. |
+| `script.interpreter` | Windows only: the program that runs the script, given its path (`bash`, `python`). Default by extension: `.sh` and extensionless files through Git for Windows' bash, `.ps1` PowerShell, `.cmd`/`.bat` cmd.exe, `.exe` directly. Ignored elsewhere. |
+| `script.where` | `daemon` (default) or `workspace`: where the script and its polls run. Scripts run **on the daemon** today, even in a sandbox workspace (only agents and terminals run in the pod). `workspace` asks for the run's execution environment and accepts only a script of the run's worktree or workspace (not the refreshed copy, not a global folder); Paseo has no way yet to run it there, so it still runs on the daemon and the check's output says so once per attempt. Also `queue.admit.where`. |
 | `script.wake_on` | Needs `poll`. A list of `{ types: [<event type or glob>…], filter: { <payload field>: <value> } }`: a matching bus event (the types of `subscribe_events`; `filter` matches payload fields by equality) runs a check at once instead of waiting for the poll, which stays as the safety net. See "Script steps". |
+| `script.wait` | Needs `poll`. `{ kind: dependency }` marks the step as a wait for other PRs or runs: while the script exits `75` ("not yet") the step and its run show as **waiting** (teal) with the blockers named, not as running; it counts as not running for the step limit and is never "slow". Each "not yet" check prints one `blocked_on: pr:<ref>` or `blocked_on: run:<id>` line per blocker (`blocked_on: pr:67`, `blocked_on: run:run_6b4d20`; no whitespace in the ref); a run listed there ending triggers a check at once. A check that prints none (or the first one, before any is known) is not a wait. |
 | `queue.admit` | On a singleton's stage, inside `queue:`: `{ script: admit_x.sh, poll: 10m, wake_on: [...] }` (`poll` required, `wake_on` as for scripts). The plugin runs the script on the stage's waiting jobs and it says which may join. See "Admission on a stage's queue". |
 | `playbook.name` | Required: a playbook of the same folder (see "Sub-playbooks"). |
 
@@ -462,6 +474,7 @@ The script contract:
   `timeout` and `needs` work as for agent steps. A failure with retries left runs again by
   itself; the manager is woken only with the final result. Without `timeout` (here or in
   `defaults/main.yaml`) a polling script waits forever.
+- **Waiting on other PRs or runs:** `script: { run: wait_deps.sh, poll: 1m, wait: { kind: dependency } }`; the script exits `75` and prints `blocked_on: pr:67` while blockers remain, then exits `0`
 - **Waking on events:** `script: { run: check.sh, poll: 10m, wake_on: [{ types: [job.advanced, job.settled], filter: { playbook: other_pipeline, stage: production } }] }`
   runs a check as soon as a matching event is emitted (another pipeline's job events, a step or run of
   another run…), then goes back to polling. `poll` is required: an event is a hint that something may have
@@ -471,6 +484,34 @@ The script contract:
   check: first run, poll, or "woken by <type>". Nothing is emitted for a wake-up.
 - Pausing the run lets a running script keep checking; its result waits for the resume.
   Canceling the run, or a `goto` that resets the step, kills it.
+
+### Step groups
+
+`groups` names runs of neighbouring steps so the Runs panel can fold them into one column and the graph can say which steps
+belong together. It is presentation only: scheduling, `needs`, `goto`, `max_loops` (and the loop counters), `when`, `end`
+and outcomes behave exactly as without it, and a playbook without `groups` is unchanged. It is not a sub-playbook (a
+`playbook:` step, whose steps are the "blocks" of the graph): a group costs no file and no inputs.
+
+```yaml
+groups:
+  - { id: build, title: Build and check, steps: [implement, review, local_qa] }   # title optional (default: the id, capitalised)
+steps:
+  - { id: investigate, ... }
+  - { id: implement, ... }   # the group's steps are listed in the order of `steps`, with none in between
+  - { id: review, ... }
+  - { id: local_qa, ... }
+  - { id: babysit, ... }
+```
+
+- `steps` lists main steps in the order of the `steps` list, with nothing between them (file order, not the graph). A
+  `playbook:` step may be a member; it stands for all its steps. After-tasks cannot be.
+- One level, no nesting; a step is in at most one group; a group id is not a step id.
+- Refused at load (and by `validate_playbooks`): `groups: duplicate group id "x"`, `groups.x: no steps (a group lists at least one step)`,
+  `groups.x: unknown step "s" (a group lists steps of \`steps\`, not after-tasks)`, `groups.x: step "s" is already in group "y"`,
+  `groups.x: step "s" is listed twice`, `groups.x: not contiguous: "b" sits between "a" and "c" in the steps list`,
+  `groups.x: steps must be listed in the order of the \`steps\` list (...)`, `groups.x: the id is also a step id: name the group differently`.
+- A goto into the middle of a group, a goto back across groups, or one entering a group from outside does not reset any loop counter
+  (only entering a sub-playbook does, ADR 2026-11-09-block-loop-reset).
 
 ### Conditional steps
 
@@ -558,6 +599,7 @@ workspace** with its own Playbook Manager, keeps at most `max_active` going, and
     inputs: { item_id: "{{ item.id }}", title: "{{ item.title }}" }   # the child's inputs
     workspace_name: "Batch: {{ item.id }}"                # optional, per item
     max_active: 3                                         # default 1, at most 50
+    background: true                                       # optional, inherited by descendant fan-outs
     cancel_children: true                                 # default true
   on: { some_failed: complete }                           # default: some_failed fails the run
   timeout: 8h
@@ -567,6 +609,7 @@ workspace** with its own Playbook Manager, keeps at most `max_active` going, and
   no `newWorkspace` (or `false`): an isolated run starts in the caller's workspace (or `workspaceId`), a playbook without
   isolation always in a new one (`newWorkspace: false` is refused for it). `newWorkspace: true` forces a new workspace.
   A Sidekick always gets a new workspace unless it passes `workspaceId` of an existing one.
+- `start_playbook` is idempotent: same playbook + identical inputs (canonical JSON, defaults applied) as a still-active or still-starting run returns that run (`reused: true`) instead of a second one; `allow_duplicate: true` overrides; `request_id` (caller's key, 10 min) makes a retry return the first call's outcome. After a tool timeout the run was probably created: `list_runs` before retrying.
 - `start_playbook` takes `priority` (quota queue order) and a `quota` block: `quota: { exempt: true }` starts a run that is not subject
 - `reset_burn_rate { playbook?, step?, all? }` is a HARD reset of the learned burn rate: it deletes learned data, and the runs are not paced by cost until it is measured again (held runs are released at once). Give exactly one of `playbook` (all its learned rows and step durations), `playbook` + `step` (only that step's duration) or `all: true` (every playbook). Idempotent; emits `quota.burn_rate_reset` per playbook with who did it. Use it when a playbook or step changed so much that the history misleads the pacing, not as a routine.
 - `set_run_quota_exempt { runId, exempt, applyToChildren? }` exempts an already started run (running, queued or held) from burn rate limiting, or puts it back under the limits (from its next step). Use it only for work that really must run despite the limits; the change is recorded (`quota_exempt_changed`, event `run.quota_exempt_changed`) with who made it, including when you exempt your own run. `applyToChildren` is sticky like `set_run_priority`'s: true passes the state to the active child runs now and on later changes, false stops, omitted keeps it.
@@ -1186,7 +1229,7 @@ error.
   `run.failure`); inputs only reference ancestors (after-tasks also main steps and `run.*`)
 - after-tasks have no `needs`, and only after-tasks have `trigger`
 - `isolation` is `none`, `worktree`, or a block `{ mode, submodules, base, allow_gitlink_removal }` (mistyped keys fail); a singleton cannot ask for `worktree`
-- a `script` names an existing, executable file of `scripts/`; `poll` and `wake_on` go in the `script:` block; `wake_on` needs `poll`, names known event types and, in `filter`, fields of those types
+- a `script` names an existing, executable file of `scripts/`; `poll`, `wait` and `wake_on` go in the `script:` block; `wake_on` and `wait` need `poll`, names known event types and, in `filter`, fields of those types
 - `queue.admit` only on a singleton's stage: `script` names an executable of `scripts/`, `poll` is required, `wake_on` follows the script rules (`admit` is not a flat field of the step)
 - a `fanout` names a playbook of the same folder that is valid, not a singleton and not this one (directly or through
   another fan-out, hand-off or sub-playbook), maps every required input of it, reads a declared step input in `items`, and
@@ -1225,7 +1268,9 @@ isolation: { mode: worktree, submodules: [ops/api, ops/web], base: main }   # bl
 - **Guard**: when each step ends, the plugin compares the original workspace checkout (`HEAD` and
   `git status`, untracked files included) with its state at run start. Any change fails the step ("isolation
   guard", naming the changed paths) and is told to the manager. A `readonly` role's check covers the worktree.
-  When the run ends the same check runs; on a change the worktree is kept and the manager is told.
+  When the run ends the same check runs; on a change the worktree is kept and the manager is told. A checkout
+  that cannot be read (after retries) is an infrastructure error (`infra_unreadable_checkout`), not a change:
+  the step is retried and no worktree is kept for it.
 - **Submodules** (`submodules`): `none` (default) leaves them empty: agents run
   `git submodule update --init -- <path>` for the ones they need (the preamble says so). `all` or a list
   links each as a detached worktree of the workspace's own clone of it, at the commit the worktree pins
@@ -1337,7 +1382,7 @@ steps that completed:
 
 A run whose definition was read from the workspace checkout instead of origin (origin's playbook invalid, missing or unfetchable at start, or at a refresh) carries a warning, "definition read from the workspace checkout because origin/<base> is invalid: <reason>": `warnings` in `get_run`/`list_runs`, `definition.warning`, a `definition_fallback` history entry, the `run.definition_fallback` event (subscribe_events) and a line in the run's details in the panel. It means the run may use an out-of-date definition: fix the playbook on origin, then `refresh_scripts` (ended run) to re-read it.
 
-`archive_run` (`runId`, optional `force`) archives a run that has ended, like the panel's archive button: after `cancel_run` or a finished run, once its job is settled. It hides the run from the panel and from `list_runs` (without `archived: true`); `restart_run` still reopens it. It refuses an active run, and a run whose hand-off job is still open at a pipeline stage or batch unless `force: true`; archiving twice is fine. The run's workspace (and every agent in it) is archived with it by default: `workspace: { archive_with_run }` defaults to `true`, and `workspace: { archive_with_run: false }` (in a playbook or `defaults/main.yaml`) opts out. It is archived only when no other unarchived run uses it, nothing in it runs or waits on a permission, every visible agent in it is a run's, and it has no uncommitted changes and no unpushed commits; the result carries `workspaceArchived` and `workspaceReason`. If the workspace is gone, `restart_run` needs its `workspaceId` (an existing workspace of the same project, no active run) to restart there.
+`archive_run` (`runId`, optional `force`) archives a run that has ended, like the panel's archive button: after `cancel_run` or a finished run, once its job is settled. It hides the run from the panel and from `list_runs` (without `archived: true`); `restart_run` still reopens it. It refuses an active run, and a run whose hand-off job is still open at a pipeline stage or batch unless `force: true`; archiving twice is fine. The run's workspace (and every agent in it) is archived with it by default: `workspace: { archive_with_run }` defaults to `true`, and `workspace: { archive_with_run: false }` (in a playbook or `defaults/main.yaml`) opts out. It is archived only when no other unarchived run uses it, nothing in it runs or waits on a permission, every visible agent in it is a run's, and it has no uncommitted changes (unpushed commits do not keep it: they stay on the branch); the result carries `workspaceArchived` and `workspaceReason`. If the workspace is gone, `restart_run` needs its `workspaceId` (an existing workspace of the same project, no active run) to restart there.
 
 `restart_run` refuses an active run (cancel it first), a step whose needs did not complete,
 and a workspace that is gone or already has another active run (the message names that run and
@@ -1378,6 +1423,14 @@ A run is admitted whole when the headroom covers its estimated cost; the pace ma
 The plugin may hold a run's new steps (not enough headroom, a provider at its usable share, a cap). `get_run` shows `rateHold`
 (kind headroom | pace | quota | steps | playbooks, reason, provider, window, retryAt, estimatedCost, headroom, position, priority) and `rateNote` (a used provider reports no usage, so it is not paced); `run.held` / `run.released` are events. A held run needs nothing from an agent: running steps finish, the
 plugin starts the ready steps itself when capacity or quota returns. Never start, retry, restart or cancel because of a hold.
+
+Use `pacing: { on_hold: fallback }` at the playbook level to start a ready agent
+step on the first eligible provider in its tier's fallback chain when its
+primary causes a `headroom` or `pace` hold. The alternate needs reported quota
+headroom after reservations and must fit the estimated cost of one step. The
+run history records the chosen target and the hold reason. The default is
+`wait`. A step can override the policy with
+`role: { name: reviewer, pacing: { on_hold: wait } }`.
 
 ## Slow steps
 

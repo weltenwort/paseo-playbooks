@@ -5,7 +5,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SIDEKICK_WATCH, loadPlaybooks, loadSidekick } from "./loader";
 import { Runtime } from "./runtime";
-import { SIDEKICK_PROMPT_START } from "../shared/sidekick-marker";
 import { SIDEKICK_LABEL, SIDEKICK_PASEO_TOOLS, SIDEKICK_PLUGIN_TOOLS, sidekickPrompt } from "./sidekick";
 import { createSidekickStarter } from "./starter";
 import { RunStore } from "./store";
@@ -75,12 +74,25 @@ describe("loading the Sidekick files", () => {
     expect(loaded.sidekick).toMatchObject({ configured: true, config: { watch: ["run.failed"] } });
   });
 
+  it("accepts either configuration block and rejects both in the same file", async () => {
+    const dir = await tempDir("ppm-config-");
+    const file = `${PLAYBOOKS}/sidekick/sidekick.yaml`;
+    for (const key of ["project_playbooks_manager", "sidekick"]) {
+      await write(dir, file, `${key}: { provider: codex, model: test-model }\n`);
+      expect(await loadSidekick(dir)).toMatchObject({ errors: [], config: { provider: "codex", model: "test-model" } });
+    }
+    await write(dir, file, "project_playbooks_manager: {}\nsidekick: {}\n");
+    expect((await loadSidekick(dir)).errors.join(" ")).toContain("use only project_playbooks_manager");
+    await write(dir, file, "project_playbooks_manager: { typo: true }\n");
+    expect((await loadSidekick(dir)).errors.join(" ")).toContain("typo");
+  });
+
   it("is written by the starter, once, without overwriting", async () => {
     const dir = await tempDir("sk-starter-");
     const files = await createSidekickStarter(dir);
     expect(files).toEqual([`${PLAYBOOKS}/sidekick/sidekick.yaml`, `${PLAYBOOKS}/sidekick/instructions.md`]);
     expect((await loadSidekick(dir)).errors).toEqual([]);
-    expect(await readFile(path.join(dir, files[0]!), "utf8")).toContain("sidekick:");
+    expect(await readFile(path.join(dir, files[0]!), "utf8")).toContain("project_playbooks_manager:");
     await expect(createSidekickStarter(dir)).rejects.toThrow(/already has Sidekick files/);
   });
 });
@@ -142,6 +154,8 @@ describe("the Sidekick prompt", () => {
   it("is scoped to the project, lists what it watches and ends with the repository's instructions", () => {
     const text = sidekickPrompt({ projectId: "p1", label: "Shop", root: "/work/shop", watch: ["gate.escalated"] }, "Never merge on Friday.");
     expect(text).toContain('Sidekick of the project "Shop" (/work/shop)');
+    expect(text).toContain("You coordinate playbook runs from your own workspace at the project root.");
+    expect(text).toContain("Keep your own workspace for the manager conversation.");
     expect(text).toContain("gate.escalated");
     expect(text).toContain('projectId: "p1"');
     expect(text.endsWith("Never merge on Friday.")).toBe(true);
@@ -189,7 +203,7 @@ describe("the Sidekick prompt", () => {
 
   it("starts with the marker the chat recognises it by and does not ask the agent to rename itself", () => {
     const text = sidekickPrompt({ projectId: "p1", label: "Shop", root: "/work/shop", watch: [] }, null);
-    expect(text.startsWith(SIDEKICK_PROMPT_START)).toBe(true);
+    expect(text.startsWith("You are the Playbooks Sidekick")).toBe(true);
     expect(text).not.toContain("Name this conversation");
   });
 });
@@ -240,7 +254,8 @@ function fakePaseo(roots: Record<string, string>) {
     },
   });
   const paseo = {
-    providers: { listUsage: async () => usageData },
+    projects: { list: async () => ({ projects: Object.entries(roots).map(([projectId, projectRootPath]) => ({ projectId, projectRootPath, projectDisplayName: projectId.toUpperCase() })) }) },
+    providers: { listUsage: async () => usageData, listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }), listModels: async () => ({ models: [{ id: "test-model" }] }) },
     agents: { ref, list: async () => ({ entries: Object.keys(labels).map((id) => ({ agent: { id, labels: labels[id], archivedAt: archivedAt[id], createdAt: `2026-01-01T00:00:${String(id.replace(/\D/g, "") || 0).padStart(2, "0")}Z` } })) }) },
     workspaces: {
       ref: (id: string) => workspace(id),
@@ -279,13 +294,40 @@ describe("a project's Sidekick", () => {
     expect(created.workspaces[0]).not.toHaveProperty("internal");
     const { options } = created.agents[0]!;
     expect(options.labels[SIDEKICK_LABEL]).toBe("true");
-    expect(options.title).toBe("Playbooks Sidekick · SHOP");
+    expect(options.title).toBe("Project Playbooks Manager");
     expect(options.config.options).not.toHaveProperty("disallowedTools");
     expect(options.config.options.allowedTools).toEqual(expect.arrayContaining(["mcp__paseo__create_agent", "mcp__paseo__list_gates"]));
     expect(options.prompt).toContain('Sidekick of the project "SHOP"');
     expect(options.prompt).toContain("Rules of shop.");
     const [subscription] = await runtime.bus.list("agent-1");
     expect(subscription).toMatchObject({ types: DEFAULT_SIDEKICK_WATCH, filter: { projectId: "shop" } });
+  });
+
+  it("starts a foreground project manager with defaults for a registered project without a workspace", async () => {
+    const { runtime, created, roots, state, archive } = await setup({ shop: false });
+    expect(await runtime.projectManagerStatuses()).toEqual([]);
+    const [opened, concurrent] = await Promise.all([runtime.openProjectManager("shop"), runtime.openProjectManager("shop")]);
+    expect(opened).toEqual({ projectId: "shop", workspaceId: "side-shop", agentId: "agent-1", created: true });
+    expect(concurrent).toEqual(opened);
+    expect(created.workspaces).toMatchObject([{ title: "Project Playbooks Manager", background: false, source: { kind: "directory", path: roots.shop, projectId: "shop" } }]);
+    expect(created.agents).toHaveLength(1);
+    expect(created.agents[0]!.options.background).toBe(false);
+    expect(created.agents[0]!.options.config.provider).toBe("codex/test-model");
+    expect(created.agents[0]!.options.prompt).toContain('You are the Playbooks Sidekick of the project "SHOP"');
+    expect(await runtime.openProjectManager("shop")).toMatchObject({ agentId: "agent-1", created: false });
+    state["agent-1"] = { status: "running", used: 0 };
+    expect(await runtime.projectManagerStatuses()).toEqual([{ projectId: "shop", status: "running" }]);
+    archive("agent-1");
+    expect(await runtime.projectManagerStatuses()).toEqual([]);
+  });
+
+  it("opens an existing conversation from the former background workspace", async () => {
+    const { runtime, created, roots } = await setup({ shop: true });
+    const first = await runtime.openSidekick("ws-shop");
+    await write(roots.shop!, `${PLAYBOOKS}/sidekick/sidekick.yaml`, "sidekick: { invalid: true }\n");
+    expect(await runtime.openProjectManager("shop")).toEqual({ ...first, created: false });
+    expect(created.agents).toHaveLength(1);
+    expect(created.workspaces).toHaveLength(1);
   });
 
   it("is reused while alive, shared by concurrent opens, and recreated in the same workspace once archived", async () => {

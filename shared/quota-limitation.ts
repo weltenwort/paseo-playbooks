@@ -112,6 +112,8 @@ export type QuotaBurnRate = z.infer<typeof QuotaBurnRateSchema>;
 export const QuotaProjectSchema = z.object({
   projectId: z.string(),
   label: z.string(),
+  /** Limits switched off for this project from the tabs (ADR 2026-12-01-project-limit-switches); absent when none is, and from an older server. `limits` still shows what resolves. */
+  disabled: z.object({ burnRate: z.boolean(), offHours: z.boolean() }).optional(),
   /** The largest measured cost of one step of the project's playbooks, per provider then window id (points of the window): the throttle's fallback when no run of the project has a need yet. Absent from an older server. */
   unitCost: z.record(z.string(), z.record(z.string(), z.number())).optional(),
   /** The burn rate learned per playbook of the project (absent from an older server). */

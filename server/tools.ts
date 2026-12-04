@@ -1,5 +1,6 @@
 import { SlowIndex, slowEntries, slowEntry } from "./slow";
 import { elapsedMs, type SlowInfo } from "../shared/slow";
+import { attemptWaitedMs, runWaitedMs } from "../shared/wait";
 import { checkSubscriptionScope } from "./bus";
 import { defineAgentTool, type AgentToolDefinition, type AgentToolResult } from "@getpaseo/plugin/server";
 import { askHumanText, choicesOfGate, describeCondition, GATE_SUMMARY_MAX, waitsForHuman } from "../shared/gates";
@@ -13,8 +14,9 @@ import { resolveForNewRun } from "./fresh";
 import { hasOwnPlaybooks, loadPlaybooks, loadRepositoryFolder } from "./loader";
 import { conversationText } from "./conversation";
 import { attentionText } from "./overseer";
+import { SIDEKICK_LABEL, SIDEKICK_PROJECT_LABEL } from "./sidekick";
 import { MANAGER_PROTOCOL, managerAddedText, worktreePreamble } from "./prompts";
-import { UserError, type ModelChoice, type RefreshResult, type Runtime } from "./runtime";
+import { UserError, canonicalJson, type ModelChoice, type RefreshResult, type Runtime } from "./runtime";
 
 function ok(text: string, structuredContent?: unknown): AgentToolResult {
   return structuredContent === undefined ? { text } : { text, structuredContent };
@@ -152,12 +154,14 @@ function attemptModels(attempts: Run["steps"][string]["attempts"]) {
 type StepAttempt = Run["steps"][string]["attempts"][number];
 
 /** One attempt's start, end and duration (ISO and ms); `live` while it still runs (the duration is then the time so far). Reuses shared/slow's elapsedMs. */
-function attemptTimes(attempt: StepAttempt, now: number): { startedAt?: string; endedAt?: string; live?: true; durationMs?: number } {
+function attemptTimes(attempt: StepAttempt, now: number): { startedAt?: string; endedAt?: string; live?: true; durationMs?: number; waitedMs?: number } {
   const startedAt = attempt.startedAt || null;
   if (!startedAt) return {};
   const endedAt = attempt.endedAt ?? null;
-  const durationMs = elapsedMs({ status: "running", startedAt, endedAt }, now);
-  return { startedAt, ...(endedAt ? { endedAt } : { live: true }), ...(durationMs === null ? {} : { durationMs }) };
+  // Time in a dependency wait is not work (ADR 2026-12-01-dependency-wait-timers): durationMs leaves it out and `waitedMs` reports it.
+  const waitedMs = Math.round(attemptWaitedMs(attempt, now));
+  const durationMs = elapsedMs({ status: "running", startedAt, endedAt, waitedMs }, now);
+  return { startedAt, ...(endedAt ? { endedAt } : { live: true }), ...(durationMs === null ? {} : { durationMs }), ...(waitedMs > 0 ? { waitedMs } : {}) };
 }
 
 /** A step's times: the current (last) attempt's, plus `totalMs` across attempts when it was retried; the full view lists every attempt. Absent when the step has none recorded. */
@@ -180,8 +184,9 @@ function stepTimes(state: Run["steps"][string], full: boolean, now: number) {
 function runTimes(run: Run, now: number) {
   const startedAt = run.createdAt;
   const end = isTerminal(run.status) ? run.history.findLast((event) => event.type === "run_completed" || event.type === "run_failed" || event.type === "run_canceled")?.at : undefined;
-  const durationMs = elapsedMs({ status: "running", startedAt, endedAt: end ?? null }, now);
-  return { startedAt, ...(end ? { endedAt: end } : {}), ...(durationMs === null ? {} : { durationMs }) };
+  const waitedMs = Math.round(runWaitedMs(run, end ? Date.parse(end) : now));
+  const durationMs = elapsedMs({ status: "running", startedAt, endedAt: end ?? null, waitedMs }, now);
+  return { startedAt, ...(end ? { endedAt: end } : {}), ...(durationMs === null ? {} : { durationMs }), ...(waitedMs > 0 ? { waitedMs } : {}) };
 }
 
 /** Why rate limiting holds the run's new steps (`rateHold`, absent when it does not: additive): kind, reason, provider, window, since and retryAt. The plugin lifts it by itself. */
@@ -423,6 +428,7 @@ const IdArg = z.string().describe("Run id returned by start_playbook");
 export function definitionNote(run: Pick<Run, "definition">): string {
   const def = run.definition;
   if (!def) return "";
+  if (def.source === "global") return "\nPlaybook definition and roles: read from the global playbook library.";
   if (def.source === "origin") return `\nPlaybook definition and roles: read from ${def.ref} at ${def.sha?.slice(0, 10) ?? "?"} (fetched at start), not from the workspace checkout.`;
   if (def.source === "external") return `\nPlaybook definition and roles: read from an external repository's folder${def.sha ? ` at ${def.sha.slice(0, 10)}` : ""}, not from the workspace checkout; its scripts run from a copy taken at start.`;
   return `\nWARNING: playbook definition and roles come from the workspace checkout, which may be behind origin: ${def.note ?? "no fresh copy was used"}.`;
@@ -476,7 +482,7 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
     defineAgentTool({
       name: "start_playbook",
       description:
-        "Create a run of a playbook with its own Playbook Manager: you do not manage it, you follow it through your event subscription and list_runs. Where it starts depends on the playbook. A playbook with `isolation: { mode: worktree }` starts IN YOUR WORKSPACE (or in workspaceId) in the run's private worktree, so several runs share the workspace and show in its Playbook panel; pass newWorkspace: true to force a new workspace instead. Any other playbook ALWAYS starts in a NEW workspace (a new branch off the current one, or off workspaceId's), never joining yours or an existing one; newWorkspace: false is refused for it. A Sidekick (no workspace of its own) always gets a new workspace, unless it passes workspaceId of an existing workspace for an isolated playbook. Returns the run id and the workspace. The only other exception: a Playbook Manager the plugin created for a run, which creates that run in its own reserved workspace by calling this with no workspace arguments.",
+        "Create a run of a playbook with its own Playbook Manager: you do not manage it, you follow it through your event subscription and list_runs. Where it starts depends on the playbook. A playbook with `isolation: { mode: worktree }` starts IN YOUR WORKSPACE (or in workspaceId) in the run's private worktree, so several runs share the workspace and show in its Playbook panel; pass newWorkspace: true to force a new workspace instead. Any other playbook ALWAYS starts in a NEW workspace (a new branch off the current one, or off workspaceId's), never joining yours or an existing one; newWorkspace: false is refused for it. A Sidekick (no workspace of its own) always gets a new workspace, unless it passes workspaceId of an existing workspace for an isolated playbook. Returns the run id and the workspace. IDEMPOTENT: starting a playbook with the same inputs as a run that is still active (or still being created) in the project does NOT create a second run: the existing run is returned with reused: true (override: allow_duplicate: true; ended runs are never reused). Creating a workspace can take a minute or more (cold pod, setup script), longer than your tool timeout: if this call times out or fails with a timeout, the run is probably created anyway. Call list_runs (look for the playbook and inputs) BEFORE retrying; retrying the same call is safe (it returns the existing run), and passing a request_id of your choice makes the retry return the very same outcome. The only other exception: a Playbook Manager the plugin created for a run, which creates that run in its own reserved workspace by calling this with no workspace arguments.",
       input: z.object({
         playbook: z.string().describe("Playbook id (its file name without .yaml)"),
         inputs: z.record(z.string(), VarValueSchema).default({}).describe("Playbook inputs by name"),
@@ -522,12 +528,22 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
           })
           .optional()
           .describe("Burn rate limiting options of this run (see `exempt`). Omitted: the run is limited like any other"),
+        allow_duplicate: z
+          .boolean()
+          .optional()
+          .describe("true: start another run even though a run of this playbook with identical inputs is still active (or still being created) in the project. Default: such a start is NOT repeated: the existing run is returned with reused: true. Inputs are identical when their canonical JSON is equal (defaults applied, object keys in any order). An ended run is never reused"),
+        request_id: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Idempotency key you choose (e.g. \"ship-annie-brain-223\"). Within 10 minutes, a call with the same request_id (same caller) returns the outcome of the first call, waiting for it if it is still going, and never starts a second run, even with allow_duplicate. Use it to retry safely after a timeout. The same id with other arguments is refused"),
         autoStart: z
           .boolean()
           .default(true)
           .describe("Start the run's ready agent steps right away, as start_step would with no brief (default true). false: leave them ready; with workspaceId or a Sidekick, the new manager then waits to be told to start them"),
       }),
-      execute: ({ playbook, inputs, name, newWorkspace: requested, workspaceId, autoStart, workspaceName, forJob, replaces, replaceReason, priority, quota }, { agent }) =>
+      execute: ({ playbook, inputs, name, newWorkspace: requested, workspaceId, autoStart, workspaceName, forJob, replaces, replaceReason, priority, quota, allow_duplicate: allowDuplicate, request_id: requestId }, { agent }) =>
         guard(async () => {
           const quotaExempt = quota?.exempt === true;
           const sidekick = await runtime.isSidekick(agent.id);
@@ -555,31 +571,41 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
             if (replaces) await runtime.replaceChild({ runId: replaces, newRunId: started.runId, reason: replaceReason ?? null, by: agent.id, cancelBy: runtime.allRuns().find((run) => run.id === replaces)?.managerAgentId === agent.id ? null : `by agent ${agent.id}` });
           };
           if (workspaceName?.trim() && !newWorkspace) throw new UserError("workspaceName names a new workspace: it does not apply to a run that starts in an existing one (your reserved workspace, or an isolated run in yours)");
-          if (inPlace) {
-            const started = await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId: target!, newWorkspace: false, autoStart, priority, quotaExempt });
-            await afterStart(started);
-            return ok(
-              `Run ${started.runId} of "${playbook}" is starting in workspace ${started.workspaceId}, in its own private worktree (isolation: worktree), with ${started.managerAgentId ? `its own Playbook Manager (${started.managerAgentId})` : "no Playbook Manager (manager.mode: none): the plugin drives it"}. It shows in that workspace's Playbook panel next to its other runs. You do not manage it: the plugin tells you how it goes through your event subscription (list_runs shows it).`,
-              started,
-            );
-          }
-          if (workspaceId || sidekick) {
-            const started = await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId, newWorkspace: true, autoStart, workspaceName, priority, quotaExempt });
-            await afterStart(started);
-            return ok(
-              `Run ${started.runId} of "${playbook}" is starting in a new workspace ${started.workspaceId} with ${started.managerAgentId ? `its own Playbook Manager (${started.managerAgentId})` : "no Playbook Manager (manager.mode: none): the plugin drives it"}. You do not manage it: the plugin tells you how it goes through your event subscription (list_runs shows it).`,
-              started,
-            );
-          }
-          if (newWorkspace) {
-            const started = await runtime.startPlaybookElsewhere(agent, playbook, inputs, workspaceName, priority, quotaExempt);
-            await afterStart(started);
-            return ok(
-              `Run ${started.runId} of "${playbook}" is starting in a new workspace (${started.workspaceId}) with ${started.managerAgentId ? `its own Playbook Manager (${started.managerAgentId})` : "no Playbook Manager (manager.mode: none): the plugin drives it"}. You do not manage it: carry on with your own run.`,
-              started,
-            );
+          if (inPlace || workspaceId || sidekick || newWorkspace) {
+            // forJob and replaces attach the run to something: an identical run is then refused, as before (not reused).
+            const attaches = Boolean(forJob || replaces);
+            const dupOpts = { allowDuplicate: allowDuplicate === true, reuseDuplicate: !attaches };
+            const managerText = (started: { managerAgentId: string }) => (started.managerAgentId ? `its own Playbook Manager (${started.managerAgentId})` : "no Playbook Manager (manager.mode: none): the plugin drives it");
+            const launch = async (): Promise<AgentToolResult> => {
+              const started = inPlace
+                ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId: target!, newWorkspace: false, autoStart, priority, quotaExempt, ...dupOpts })
+                : workspaceId || sidekick
+                  ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId, newWorkspace: true, autoStart, workspaceName, priority, quotaExempt, ...dupOpts })
+                  : await runtime.startPlaybookElsewhere(agent, playbook, inputs, workspaceName, priority, quotaExempt, attaches || allowDuplicate === true);
+              if (started.status === "duplicate") {
+                return ok(
+                  `NOT started again: ${started.message} It is run ${started.runId} (status ${started.runStatus}${started.workspaceId ? `, workspace ${started.workspaceId}` : ""}): reused, no second run was created. Follow it with get_run / list_runs. Pass allow_duplicate: true only if you really want another run with the same inputs.`,
+                  { runId: started.runId, status: started.runStatus, workspaceId: started.workspaceId, reused: true, reason: "same_inputs" },
+                );
+              }
+              await afterStart(started);
+              const follow = "the plugin tells you how it goes through your event subscription (list_runs shows it)";
+              const text = inPlace
+                ? `Run ${started.runId} of "${playbook}" is starting in workspace ${started.workspaceId}, in its own private worktree (isolation: worktree), with ${managerText(started)}. It shows in that workspace's Playbook panel next to its other runs. You do not manage it: ${follow}.`
+                : `Run ${started.runId} of "${playbook}" is starting in a new workspace ${started.workspaceId} with ${managerText(started)}. You do not manage it: ${workspaceId || sidekick ? follow : "carry on with your own run"}.`;
+              return ok(text, { ...started, reused: false });
+            };
+            if (!requestId) return launch();
+            const fingerprint = canonicalJson({ playbook, inputs, workspaceId: workspaceId ?? null, newWorkspace: requested ?? null, workspaceName: workspaceName ?? null, name: name ?? null });
+            const once = await runtime.startOnce(agent.id, requestId, fingerprint, launch);
+            if (!once.reused) return once.result;
+            const data = (once.result.structuredContent ?? {}) as Record<string, unknown>;
+            return ok(`Same request_id "${requestId}" as an earlier call: that call's outcome is returned, nothing was started again. ${once.result.text ?? ""}`, { ...data, reused: true, reason: "request_id" });
           }
           const run = await runtime.startPlaybook(agent, playbook, inputs, { name, hold: !autoStart, ...(priority !== undefined ? { priority } : {}), ...(quotaExempt ? { quotaExempt: true } : {}) });
+          if (run.status === "failed") {
+            return ok(`Run ${run.id} of "${playbook}" failed at start. ${run.failure}`, runListing(run));
+          }
           if (run.playbook.singleton) {
             return ok(
               `"${playbook}" is a singleton: its pipeline is run ${run.id}, in its own workspace. Hand-off steps give it jobs; each stage's batches get their own Playbook Manager there. You do not manage it.`,
@@ -666,7 +692,7 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
           .max(GATE_SUMMARY_MAX, `One short sentence (at most ${GATE_SUMMARY_MAX} characters); put everything else in details`)
           .optional()
           .describe(`Required: one short sentence (at most ${GATE_SUMMARY_MAX} characters): what the human decides, e.g. "PR #3 is green and ready to merge."`),
-        details: z.string().default("").describe("What was done, links, risks, follow-ups (collapsed under the summary)"),
+        details: z.string().default("").describe("What was done, links, risks, follow-ups (collapsed under the summary). Markdown; an image on a line of its own (![alt](/absolute/path.png), https or data:image/png URL; PNG, JPEG, GIF, WebP, at most 5 MB) and pipe tables are shown, anything else is plain text"),
       }),
       execute: ({ runId, stepId, summary, details }, { agent }) =>
         guard(async () => {
@@ -808,6 +834,37 @@ export function defaultRunToCancel(runs: Run[], agentId: string, workspaceId: st
   );
 }
 
+/** Find an existing Sidekick through the destination daemon's agent directory. */
+export function getSidekickTool(): AgentToolDefinition {
+  return defineAgentTool({
+    name: "get_sidekick",
+    description: "Find a project's existing Playbooks Sidekick. Pass projectId from the destination host's project list and serverId from list_hosts; omit serverId for this daemon. Returns the full agent ID and its status, or not_found. This lookup creates nothing.",
+    input: z.object({ projectId: z.string().trim().min(1), serverId: z.string().trim().min(1).optional() }),
+    execute: ({ projectId, serverId }, { paseo }) => guard(async () => {
+      const { self } = await paseo.hosts.list();
+      const destination = serverId ?? self.serverId;
+      const remote = destination === self.serverId ? null : await paseo.hosts.client(destination);
+      try {
+        const { entries, pageInfo } = await (remote ?? paseo).agents.list({
+          includeBackground: true,
+          filter: { includeArchived: false, labels: { [SIDEKICK_LABEL]: "true", [SIDEKICK_PROJECT_LABEL]: projectId } },
+          page: { limit: 2 },
+        });
+        if (entries.length > 1 || pageInfo.hasMore) {
+          throw new UserError(`Multiple Sidekicks match project "${projectId}" on host "${destination}".`);
+        }
+        const agent = entries[0]?.agent;
+        const result = agent
+          ? { projectId, serverId: destination, agentId: agent.id, status: agent.status }
+          : { projectId, serverId: destination, agentId: null, status: "not_found" };
+        return ok(JSON.stringify(result), result);
+      } finally {
+        await remote?.dispose();
+      }
+    }),
+  });
+}
+
 /** Tools for every agent except step agents: find runs, cancel, archive and restart them, e.g. when the human asks in any chat. */
 export function runTools(runtime: Runtime): AgentToolDefinition[] {
   return [
@@ -847,7 +904,7 @@ export function runTools(runtime: Runtime): AgentToolDefinition[] {
     defineAgentTool({
       name: "get_run",
       description:
-        'Show a run\'s state. Read-only on a run you do not manage (any run id works); the tools that change it refuse it. Without runId, your active (or latest) run. view "compact" (default): per step its status, outcome, attempts, turn end and the start of its summary, plus gates, loops and after-tasks. view "full": every step\'s definition, full report, outputs and summary, the run inputs and the gates in full (e.g. for a retro brief). steps limits either view to those steps. Each step has startedAt, endedAt (ISO; endedAt absent while it runs), durationMs and, while it still runs, live: true (durationMs is then the time so far); a retried step shows its current attempt plus totalMs across attempts (view full also attemptTimes per attempt). The run has startedAt, endedAt, durationMs the same way. While rate limiting (provider quota headroom, optional step or playbook caps) holds new steps of the run, `rateHold` {kind, reason, provider, window, since, retryAt, estimatedCost, headroom, position, priority} says why (kind headroom: the quota headroom does not cover the estimated cost yet; kind pace: the run was admitted but the pace no longer allows this many runs, so it is paused between steps and resumes by priority then age; position 1 is next in the queue by priority, then age), and `rateNote` warns that a provider the run uses reports no usage so its work is not paced and until when; running steps are not interrupted and the plugin resumes the run by itself (do not start, retry or restart anything). The open findings of the warden, when it is on, are in `warden` (check, subject, detail, since, reportedAt). A step slower than usual (the attention triangle of the panel) has `slow` {elapsedMs, baselineMs, factor, ratio, samples, running}; `slowSteps` lists them.',
+        'Show a run\'s state. Read-only on a run you do not manage (any run id works); the tools that change it refuse it. Without runId, your active (or latest) run. view "compact" (default): per step its status, outcome, attempts, turn end and the start of its summary, plus gates, loops and after-tasks. view "full": every step\'s definition, full report, outputs and summary, the run inputs and the gates in full (e.g. for a retro brief). steps limits either view to those steps. Each step has startedAt, endedAt (ISO; endedAt absent while it runs), durationMs and, while it still runs, live: true (durationMs is then the time so far); a retried step shows its current attempt plus totalMs across attempts (view full also attemptTimes per attempt). The run has startedAt, endedAt, durationMs the same way. Time spent in a dependency wait (waiting on other PRs or runs) is left out of every durationMs; `waitedMs` says how long it was. While rate limiting (provider quota headroom, optional step or playbook caps) holds new steps of the run, `rateHold` {kind, reason, provider, window, since, retryAt, estimatedCost, headroom, position, priority} says why (kind headroom: the quota headroom does not cover the estimated cost yet; kind pace: the run was admitted but the pace no longer allows this many runs, so it is paused between steps and resumes by priority then age; position 1 is next in the queue by priority, then age), and `rateNote` warns that a provider the run uses reports no usage so its work is not paced and until when; running steps are not interrupted and the plugin resumes the run by itself (do not start, retry or restart anything). The open findings of the warden, when it is on, are in `warden` (check, subject, detail, since, reportedAt). A step slower than usual (the attention triangle of the panel) has `slow` {elapsedMs, baselineMs, factor, ratio, samples, running}; `slowSteps` lists them.',
       input: z.object({
         runId: IdArg.optional(),
         view: z.enum(["compact", "full"]).default("compact").describe('"compact" (default) or "full" (reports, outputs, inputs, gate details)'),

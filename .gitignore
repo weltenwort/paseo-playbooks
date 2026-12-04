@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 
 # Local playbooks for this repo (not committed)
 /.paseo/playbooks/

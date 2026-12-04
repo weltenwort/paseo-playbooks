@@ -1,5 +1,5 @@
 import { isDarkColor } from "./analytics-chart";
-import { PAUSED_DARK, PAUSED_LIGHT } from "./tone-color";
+import { DEPENDENCY_DARK, DEPENDENCY_LIGHT, PAUSED_DARK, PAUSED_LIGHT } from "./tone-color";
 import type { Theme } from "./theme";
 
 /**
@@ -21,6 +21,7 @@ export interface ToneColors {
 export const SEMANTIC_DARK: Readonly<Record<SemanticTone, ToneColors>> = {
   running: { color: "#5b9dff", on: "#111111" },
   waiting: { color: "#f5a524", on: "#111111" },
+  dependency: { color: DEPENDENCY_DARK, on: "#111111" },
   done: { color: "#3ecf8e", on: "#111111" },
   failed: { color: "#ff6b6b", on: "#111111" },
   paused: { color: PAUSED_DARK, on: "#111111" },
@@ -30,6 +31,7 @@ export const SEMANTIC_DARK: Readonly<Record<SemanticTone, ToneColors>> = {
 export const SEMANTIC_LIGHT: Readonly<Record<SemanticTone, ToneColors>> = {
   running: { color: "#1d62d0", on: "#ffffff" },
   waiting: { color: "#b45309", on: "#ffffff" },
+  dependency: { color: DEPENDENCY_LIGHT, on: "#ffffff" },
   done: { color: "#15803d", on: "#ffffff" },
   failed: { color: "#c92a2a", on: "#ffffff" },
   paused: { color: PAUSED_LIGHT, on: "#ffffff" },

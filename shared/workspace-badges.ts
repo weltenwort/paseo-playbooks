@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { slowSteps, slowView } from "./slow";
 import { waitsForHuman } from "./gates";
-import { isActive, isPaused, isPipeline, type Run, type RunSummary } from "./types";
+import { blockersText, isActive, isPaused, isPipeline, runDependencyWait, type Run, type RunDependencyWait, type RunSummary } from "./types";
 
-const SemanticToneSchema = z.enum(["running", "waiting", "done", "failed", "paused"]);
+const SemanticToneSchema = z.enum(["running", "waiting", "dependency", "done", "failed", "paused"]);
 export type SemanticTone = z.infer<typeof SemanticToneSchema>;
 type BadgeRun = Run | RunSummary;
 
@@ -24,8 +24,8 @@ type BadgeRun = Run | RunSummary;
  * twice: a run that waits at a gate shows the attention badge, not a "waiting" state badge.
  */
 const HostBadgeToneSchema = z.enum(["muted", "success", "warning", "danger", "info"]);
-const BadgeToneSchema = HostBadgeToneSchema.or(z.literal("violet"));
-const RunBadgeStateSchema = z.enum(["ready", "running", "waiting", "held", "paused", "done", "failed", "canceled"]);
+const BadgeToneSchema = HostBadgeToneSchema.or(z.literal("violet")).or(z.literal("teal"));
+const RunBadgeStateSchema = z.enum(["ready", "running", "waiting", "dependency", "held", "paused", "done", "failed", "canceled"]);
 type HostBadgeTone = z.infer<typeof HostBadgeToneSchema>;
 export type BadgeTone = z.infer<typeof BadgeToneSchema>;
 type RunBadgeState = z.infer<typeof RunBadgeStateSchema>;
@@ -40,6 +40,7 @@ export const STATE_ROW_TONES: Readonly<Record<RunBadgeState, SemanticTone | null
   ready: "done",
   running: "running",
   waiting: "waiting",
+  dependency: "dependency",
   held: "paused",
   paused: "paused",
   done: "done",
@@ -51,6 +52,8 @@ export const STATE_TONES: Readonly<Record<RunBadgeState, HostBadgeTone>> = {
   ready: "success",
   running: "info",
   waiting: "warning",
+  // The host has no teal: the state badge is the plugin's own; this one only colours the step count's fallback.
+  dependency: "muted",
   // A live run's badge only carries the step count, its state is the state badge's: paused stays neutral.
   held: "muted",
   paused: "muted",
@@ -75,10 +78,14 @@ const RunBadgeSchema = z.object({
 });
 
 const StateBadgeSchema = z.object({
-  kind: z.enum(["ready", "running", "paused", "waiting"]),
+  kind: z.enum(["ready", "running", "paused", "waiting", "dependency"]),
   tone: BadgeToneSchema,
   /** A Lucide icon name. */
   icon: z.string(),
+  /** The role deciding an open gate of the run (not a human: the row stays "running"), else absent. */
+  role: z.string().optional(),
+  /** A dependency wait: what it waits on ("PR owner/repo#67, run run_6b4d20"; "" when the last check named none), else absent. */
+  detail: z.string().optional(),
 });
 
 type RunBadge = z.infer<typeof RunBadgeSchema>;
@@ -90,6 +97,7 @@ const STATE_BADGES: Readonly<Record<StateKind, StateBadge>> = {
   running: { kind: "running", tone: "info", icon: "Play" },
   paused: { kind: "paused", tone: "violet", icon: "Pause" },
   waiting: { kind: "waiting", tone: "warning", icon: "Hourglass" },
+  dependency: { kind: "dependency", tone: "teal", icon: "Link" },
 };
 
 const AttentionBadgeSchema = z.object({
@@ -117,12 +125,20 @@ function mainSteps(run: BadgeRun) {
   return run.playbook.steps.filter((step) => !step.afterTask && !(step.when && run.steps[step.id]?.status === "skipped"));
 }
 
+/** The dependency wait of a run or a summary (null when it is not only waiting on other PRs or runs). */
+export function dependencyWaitOf(run: BadgeRun): RunDependencyWait | null {
+  if ("dependencyWait" in run) return run.dependencyWait;
+  // A summary from an older server has no such field: no wait.
+  return Object.values(run.steps).every((step) => "attempts" in step) ? runDependencyWait(run) : null;
+}
+
 function stateOf(run: BadgeRun): RunBadgeState {
   if (run.status === "completed") return isActive(run) ? "running" : "done";
   if (run.status === "failed") return "failed";
   if (run.status === "canceled") return "canceled";
   if (isPaused(run)) return "paused";
   if (run.gates.some(waitsForHuman)) return "waiting";
+  if (!isPipeline(run) && dependencyWaitOf(run)) return "dependency";
   if (isPipeline(run)) {
     // A long-lived pipeline between jobs is ready, not running. With jobs it is running while one is in a batch, else waiting.
     const open = run.jobs.filter((job) => job.status === "open");
@@ -141,7 +157,13 @@ export function stateBadge(run: BadgeRun): StateBadge | null {
   const state = stateOf(run);
   if (state === "done" || state === "failed" || state === "canceled") return null;
   if (state === "waiting" && run.gates.some(waitsForHuman)) return null;
-  return STATE_BADGES[state === "held" ? "paused" : state];
+  const badge = STATE_BADGES[state === "held" ? "paused" : state];
+  const role = state === "running" ? run.gates.find((gate) => gate.status === "pending" && !waitsForHuman(gate) && gate.decider?.by === "role")?.decider?.role : undefined;
+  if (state === "dependency") {
+    const wait = dependencyWaitOf(run);
+    return wait ? { ...badge, detail: blockersText(wait) } : badge;
+  }
+  return role ? { ...badge, role } : badge;
 }
 
 export function runBadge(run: BadgeRun): RunBadge {

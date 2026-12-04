@@ -78,6 +78,14 @@ export class WorkspaceLookup {
   }
 
   /** Forget the list: the next lookup fetches it again (a workspace was created, archived or renamed). */
+  /** Every listed workspace (cached like `get`). */
+  async all(): Promise<WorkspaceInfo[]> {
+    const ttl = this.options.ttlMs ?? WORKSPACE_TTL_MS;
+    const cached = this.cache;
+    if (cached && this.now() - cached.at < ttl) return [...cached.byId.values()];
+    return [...(await this.load()).values()];
+  }
+
   invalidate(): void {
     this.generation++;
     this.cache = null;

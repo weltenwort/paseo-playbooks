@@ -170,8 +170,8 @@ async function createPass(ctx: Ctx, n: number, done = "") {
 const endPass = (ctx: Ctx, runId: string, items: string[]) => end(ctx, runId, "completed", { items: JSON.stringify(items) });
 
 /** a and b started; b is running, a ended. */
-async function twoStarted() {
-  const ctx = await setup(FILES());
+async function twoStarted(files = FILES()) {
+  const ctx = await setup(files);
   const run = await startParent(ctx);
   await until(() => ctx.created.length === 2);
   const a = await createChild(ctx, 1, "a");
@@ -210,7 +210,7 @@ describe("work pool loading", () => {
 
 describe("work pool runs", () => {
   it("starts a ticket unlocked by an early finisher while a slow sibling still runs, ignoring items already present", async () => {
-    const { ctx, run, a, b } = await twoStarted();
+    const { ctx, run, a, b } = await twoStarted(FILES(POOL().replace("max_active: 2", "max_active: 2\n      background: true")));
     await end(ctx, a.id, "completed", { result: "ra" });
     await until(() => ctx.created.length === 3);
     expect(ctx.created[2]!.title).toBe("Refill #1");
@@ -221,6 +221,7 @@ describe("work pool runs", () => {
     await endPass(ctx, pass1.id, ["a", "d"]);
     await until(() => ctx.created.length === 4);
     expect(ctx.created[3]!.title).toBe("Work on d");
+    expect(ctx.created).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ background: true })));
     // b is still running: the fan-out did not wait for it.
     expect(kid(ctx, run.id, "b").status).toBe("running");
     expect(kids(ctx, run.id).map((child) => child.key)).toEqual(["a", "b", "d"]);

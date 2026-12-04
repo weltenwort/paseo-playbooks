@@ -35,6 +35,9 @@ describe("workspaceTitle", () => {
     });
     it("an explicit name wins over the template", () => {
       expect(workspaceTitle("Ship it", { ticket: "OPS-1" }, "Mine", "Ship {ticket}")).toBe("Mine");
+      const prs = "https://github.com/anyshift-io/annie-brain/pull/220\nhttps://github.com/anyshift-io/tf-aws/pull/5/files";
+      expect(workspaceTitle("Ship it", { pr_urls: prs }, undefined, "Ship {pr_urls|pr}")).toBe("Ship anyshift-io/annie-brain#220, anyshift-io/tf-aws#5");
+      expect(workspaceTitle("Ship it", { pr_urls: "a/b#1\nc/d#2" }, undefined, "Ship {pr_urls|pr}")).toBe("Ship a/b#1, c/d#2");
     });
     it("keeps the default title when an input is missing or empty", () => {
       expect(workspaceTitle("Ship it", { ticket: "OPS-1" }, undefined, "Ship {nope}")).toBe("Ship it: OPS-1");

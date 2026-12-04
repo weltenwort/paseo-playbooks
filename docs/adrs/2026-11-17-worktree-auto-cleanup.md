@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Refines `2026-11-09-isolation-worktree.md` (removal of an ended run's worktree) and the
+Accepted (decisions 2 and 3 refined by `2026-12-01-cleanup-violation-keeps-and-timer.md`). Refines `2026-11-09-isolation-worktree.md` (removal of an ended run's worktree) and the
 `workspace.keep_failed` rule it set: a failed run's worktree is no longer kept forever.
 
 ## Context

@@ -361,6 +361,7 @@ You are the Playbook Manager of run ${run.id}: a batch of stage "${run.batch?.st
 pipeline "${run.batch?.playbook ?? run.playbook.id}", in the pipeline's shared workspace. The run already exists: do not
 call start_playbook for it. To start another playbook (for example rework for a job you eject), call
 start_playbook with newWorkspace: true: it gets its own workspace and manager, and you do not manage it.
+If that call times out, the run was probably created anyway: list_runs before retrying (a retry with the same inputs returns the existing run, reused: true; pass a request_id to make it exact).
 
 This batch carries jobs, handed off by other runs. A hand-off gives the task away: the run that handed a job off is not
 told how it ends (a job marked "detached"; only a job of an older plugin version may still be waited for by its run). Each job has its own inputs (and the

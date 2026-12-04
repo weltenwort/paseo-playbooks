@@ -6,13 +6,14 @@ import { AccessibilityInfo, Animated, Pressable, Text, View } from "react-native
 import { Button, GateActions } from "./sheet";
 import { startAfterTaskRpc } from "../shared/contracts";
 import { askChoices, waitsForHuman } from "../shared/gates";
-import { blockStats, blockStatus, collapseNodes, EMPTY_COLLAPSE, isCollapsed, markSeen, toggled, type BlockStats, type BlockStatus, type CollapseState } from "../shared/collapse";
+import { blockStats, blockStatus, blockWaitedMs, collapseNodes, EMPTY_COLLAPSE, isCollapsed, markSeen, toggled, type BlockStats, type BlockStatus, type CollapseState } from "../shared/collapse";
 import { clearOfHeaders, frameRects, HEADER_H, layerHeadroom, type Box, type FrameRect } from "../shared/frames";
 import { END, layerOf, layoutGraph, START, withTerminals } from "../shared/graph";
-import { isTerminal, type AfterTask, type Playbook, type Run, type Step } from "../shared/types";
+import { blockersText, isTerminal, type AfterTask, type Playbook, type Run, type Step } from "../shared/types";
 import { activeStep, assignLanes, badgeText, groupLoops, loopText, relatedLoops, visibleAttempts, type LoopEdge, type LoopGroup } from "./loops";
 import { conditionText } from "../shared/labels";
 import { runningFor } from "../shared/elapsed";
+import { attemptWaitedMs, stepWaitedMs } from "../shared/wait";
 import { formatSlowDuration, type SlowInfo } from "../shared/slow";
 import { messages } from "./i18n";
 import type { Tr } from "./tr";
@@ -134,7 +135,7 @@ function Dag(props: GraphProps & { steps: Step[]; terminals: boolean; available:
         prefix,
         blockStats(prefix, ids, (id) => {
           const state = run?.steps[id];
-          return state ? { status: state.status, startedAt: state.attempts.map((attempt) => attempt.startedAt) } : undefined;
+          return state ? { status: state.status, startedAt: state.attempts.map((attempt) => attempt.startedAt), waitedMs: stepWaitedMs(state), waitingSince: state.status === "running" ? state.attempts.at(-1)?.dependencyWait?.since ?? null : null } : undefined;
         }),
       ]),
     );
@@ -734,7 +735,7 @@ function GroupNode(props: {
   const { t } = useTranslation(messages);
   const status = blockStatus(stats);
   const now = useNow();
-  const elapsed = status === "running" ? runningFor(stats.startedAt, now) : null;
+  const elapsed = status === "running" ? runningFor(stats.startedAt, now, blockWaitedMs(stats, now)) : null;
   const color =
     status === "failed" ? semanticColor(theme, "failed") : status === "running" ? semanticColor(theme, "running") : status === "waiting" ? semanticColor(theme, "waiting") : status === "completed" ? semanticColor(theme, "done") : theme.colors.border;
   const summary = [t(`graph.block.${status}`), t("graph.block.progress", { done: stats.done, count: stats.total }), elapsed].filter(Boolean).join(" · ");
@@ -887,6 +888,7 @@ function LoopLines(props: {
 function Node(props: GraphProps & { step: Step; longNeeds: string[]; nodeWidth: number; loops: LoopEdge[]; loopGroups: LoopGroup[]; titleOf(id: string): string; selectedLoop: string | null; loopTarget: boolean; inLoops: boolean; pinned: boolean; onHover(over: boolean): void; onTogglePin(): void; onToggleLoop(key: string): void; onBoxHeight(height: number): void }) {
   const { step, run, theme, playbook, highlighted } = props;
   const { t, locale } = useTranslation(messages);
+  const group = playbook.groups.find((candidate) => candidate.steps.includes(step.id));
   const state = run?.steps[step.id];
   const attempts = state?.attempts ?? [];
   const latest = attempts.at(-1);
@@ -900,14 +902,17 @@ function Node(props: GraphProps & { step: Step; longNeeds: string[]; nodeWidth: 
   const reduceMotion = useReduceMotion();
   let nodeState: NodeState = run ? state?.status ?? "pending" : "definition";
   if (nodeState === "running" && live?.attention === "permission") nodeState = "needs_permission";
-  const color = nodeColor(theme, nodeState);
   const dimmed = nodeState === "pending" || nodeState === "skipped";
   const isGate = step.kind === "gate";
   const pendingGate = run?.gates.find((gate) => gate.status === "pending" && gate.stepId === step.id);
+  const decidingRole = pendingGate && !waitsForHuman(pendingGate) && pendingGate.decider?.by === "role" ? pendingGate.decider.role : null;
+  // A script step in a dependency wait (`script.wait`): teal, still, with its blockers named, not the blue pulsing "running".
+  const dependency = nodeState === "running" ? latest?.dependencyWait ?? null : null;
+  const color = decidingRole ? theme.colors.foregroundMuted : dependency ? semanticColor(theme, "dependency") : nodeColor(theme, nodeState);
   const role = step.role ? playbook.roles[step.role] : undefined;
   const pulse = useRef(new Animated.Value(1)).current;
   useEffect(() => {
-    if (nodeState !== "running" || reduceMotion) {
+    if (nodeState !== "running" || dependency || reduceMotion) {
       pulse.setValue(1);
       return;
     }
@@ -919,7 +924,7 @@ function Node(props: GraphProps & { step: Step; longNeeds: string[]; nodeWidth: 
     );
     loop.start();
     return () => loop.stop();
-  }, [nodeState, reduceMotion, pulse]);
+  }, [nodeState, dependency, reduceMotion, pulse]);
 
   const kindName = t(`graph.kind.${step.kind}`);
   const condition = step.when?.length ? ` · ${t("graph.node.condition", { condition: step.when.map(conditionText).join(t("graph.sep")) })}` : "";
@@ -940,11 +945,12 @@ function Node(props: GraphProps & { step: Step; longNeeds: string[]; nodeWidth: 
           ? t("graph.node.arrow", { kind: kindName, target: step.fanout?.playbook ?? "" })
         : `${role?.title ?? step.role}${role?.readonly ? ` · ${t("graph.node.readonly")}` : ""}`) + condition;
   // A hand-off's job once handed off (its run does not follow it any further).
-  const jobLine = isFanout && state?.fanout ? engineText(t, state.fanout) : isHandoff ? (latest?.job ? t("graph.node.handedOff", { target: step.handoff ?? "", job: latest.job.jobId }) : nodeState === "running" ? latest?.lastMessage ?? null : null) : latest?.waiting && nodeState === "running" ? t("graph.node.waitingTokens", { when: new Date(latest.waiting.until).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) }) : null;
-  const stateLabel = nodeState === "definition" ? "" : t(`graph.state.${nodeState}`);
+  const jobLine = dependency ? t("graph.node.dependencyWait", { blockers: blockersText(dependency) }) : isFanout && state?.fanout ? engineText(t, state.fanout) : isHandoff ? (latest?.job ? t("graph.node.handedOff", { target: step.handoff ?? "", job: latest.job.jobId }) : nodeState === "running" ? latest?.lastMessage ?? null : null) : latest?.waiting && nodeState === "running" ? t("graph.node.waitingTokens", { when: new Date(latest.waiting.until).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) }) : null;
+  // A gate a role decides is not waiting for a human (not in Needs you): "<role> deciding", neutral.
+  const stateLabel = nodeState === "definition" ? "" : decidingRole ? t("graph.node.roleDeciding", { role: decidingRole }) : t(`graph.state.${nodeState}`);
   // The current attempt's elapsed time while it runs; a gate waiting on a human is not running.
   const now = useNow();
-  const elapsed = (nodeState === "running" || nodeState === "needs_permission") && !pendingGate ? runningFor(latest?.startedAt, now) : null;
+  const elapsed = (nodeState === "running" || nodeState === "needs_permission") && !pendingGate ? runningFor(latest?.startedAt, now, latest ? attemptWaitedMs(latest, now) : 0) : null;
   const slowText = (info: SlowInfo) => t("graph.node.slowDetail", { elapsed: formatSlowDuration(info.elapsedMs), ratio: info.ratio.toFixed(1), baseline: formatSlowDuration(info.baselineMs) });
   const onPress = () => (latestAgent ? props.onOpenAgent(latestAgent) : props.onOpenSheet(step.id));
   const isHighlighted = highlighted === step.id || props.loopTarget;
@@ -968,6 +974,7 @@ function Node(props: GraphProps & { step: Step; longNeeds: string[]; nodeWidth: 
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={[
+            ...(group ? [group.title] : []),
             t("graph.node.label", { title: stepTitle(step), kind: kindName, subtitle }),
             ...(stateLabel ? [stateLabel] : []),
             ...props.loops.map((loop) => (loop.max !== undefined ? t("graph.node.loopBackMax", { outcome: loop.outcome, to: loop.to, count: loop.count, max: loop.max }) : t("graph.node.loopBack", { outcome: loop.outcome, to: loop.to }))),
@@ -979,6 +986,12 @@ function Node(props: GraphProps & { step: Step; longNeeds: string[]; nodeWidth: 
           onHoverOut={() => props.onHover(false)}
           style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 2 }}
         >
+          {/* A declared group of steps (ADR 2026-12-02-step-groups): its title, so the graph says which steps belong together. */}
+          {group ? (
+            <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>
+              {group.title}
+            </Text>
+          ) : null}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
             <Icon name={isGate ? "Diamond" : nodeIcon(nodeState)} size={13} color={nodeState === "definition" ? theme.colors.foregroundMuted : color} />
             <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
@@ -1044,8 +1057,6 @@ function Node(props: GraphProps & { step: Step; longNeeds: string[]; nodeWidth: 
           <View style={{ paddingHorizontal: 8, paddingBottom: 8 }}>
             <GateActions theme={theme} run={run} gate={pendingGate} hostLabel={props.hostLabel} />
           </View>
-        ) : pendingGate ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10, paddingHorizontal: 8, paddingBottom: 8 }}>{t("graph.node.advisorDeciding")}</Text>
         ) : null}
         {attempts.length > 1 ? (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingHorizontal: 8, paddingBottom: 6 }}>

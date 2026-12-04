@@ -23,17 +23,33 @@ export function inputErrors(playbook: Playbook, values: Record<string, string | 
 export interface RunProject {
   projectId: string;
   label: string;
-  /** The workspace the project's playbooks are listed and started from: its first one. */
+  /** The workspace the project's playbooks are listed and started from: its first one. Empty for a project that has no workspace (the registry's root checkout stands in, and the run gets a new workspace). */
   workspaceId: string;
+  /** The project's root checkout: set only for a project with no workspace. */
+  root?: string;
 }
 
-/** One entry per project, each with its first workspace, sorted by label. */
-export function projectsOf(workspaces: readonly { id: string; projectId: string; projectLabel: string }[]): RunProject[] {
+/**
+ * One entry per project, sorted by label: each workspace-derived project keeps its first workspace; a project of the registry that
+ * has no workspace is added with its root checkout (the registry never overrides a workspace-derived one, deduped by project id).
+ */
+export function projectsOf(
+  workspaces: readonly { id: string; projectId: string; projectLabel: string }[],
+  registry: readonly { projectId: string; label: string; root: string }[] = [],
+): RunProject[] {
   const byProject = new Map<string, RunProject>();
   for (const workspace of workspaces) {
     if (!byProject.has(workspace.projectId)) byProject.set(workspace.projectId, { projectId: workspace.projectId, label: workspace.projectLabel, workspaceId: workspace.id });
   }
+  for (const project of registry) {
+    if (!byProject.has(project.projectId)) byProject.set(project.projectId, { projectId: project.projectId, label: project.label, workspaceId: "", root: project.root });
+  }
   return [...byProject.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** The RPC input that names where a project's playbooks are read and run: its first workspace, else its root checkout. */
+export function projectTarget(project: Pick<RunProject, "workspaceId" | "root" | "projectId">): { workspaceId: string; project?: { id: string; root: string } } {
+  return project.workspaceId || !project.root ? { workspaceId: project.workspaceId } : { workspaceId: "", project: { id: project.projectId, root: project.root } };
 }
 
 /** The project the Run Playbook form starts on: the selected chip when it can run something, the only candidate, else none (the human must choose). */

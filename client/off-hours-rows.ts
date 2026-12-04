@@ -18,6 +18,8 @@ export interface OffHoursRow {
   projectId: string;
   label: string;
   schedules: OffHoursSchedule[];
+  /** The off hours are switched off for the project (ADR 2026-12-01-project-limit-switches): the schedule is shown but not applied. */
+  disabled: boolean;
 }
 
 export function offHoursRows(data: QuotaLimitation): OffHoursRow[] {
@@ -31,7 +33,7 @@ export function offHoursRows(data: QuotaLimitation): OffHoursRow[] {
       if (found) found.repos.push(...limits.repos);
       else schedules.set(key, { key, repos: [...limits.repos], timezone: closed.timezone, slots: closed.slots, ...(limits.closedNow ? { now: limits.closedNow } : {}), ...(limits.closedWeek ? { week: limits.closedWeek } : {}) });
     }
-    return { projectId: project.projectId, label: project.label, schedules: [...schedules.values()] };
+    return { projectId: project.projectId, label: project.label, schedules: [...schedules.values()], disabled: project.disabled?.offHours === true };
   });
 }
 

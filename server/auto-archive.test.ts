@@ -63,10 +63,11 @@ async function setup(opts: Opts = {}) {
   const archived: string[] = [];
   const agentsArchived: string[] = [];
   const fleet: Array<Record<string, unknown>> = [...(opts.extra ?? [])];
+  const manager = { archivedAt: null as string | null };
   const paseo = {
     agents: {
       list: async () => ({ entries: [{ agent: { id: "m", workspaceId: "ws", labels: { "playbooks/manager": "true" }, archivedAt: null, internal: false, status: "idle", pendingPermissions: [] } }, ...fleet.map((agent) => ({ agent: { workspaceId: "ws", archivedAt: null, internal: false, status: "idle", pendingPermissions: [], ...agent } }))] }),
-      ref: (id: string) => ({ refresh: async () => ({ agent: { id, status: opts.managerStatus ?? "idle", archivedAt: null, labels: opts.label === false ? {} : { "playbooks/manager": "true" } } }), archive: async () => void (agentsArchived.push(id), fleet.splice(0, fleet.length, ...fleet.filter((agent) => agent.id !== id))), send: async () => undefined }),
+      ref: (id: string) => ({ refresh: async () => ({ agent: { id, status: opts.managerStatus ?? "idle", archivedAt: manager.archivedAt, labels: opts.label === false ? {} : { "playbooks/manager": "true" } } }), archive: async () => void (agentsArchived.push(id), fleet.splice(0, fleet.length, ...fleet.filter((agent) => agent.id !== id))), send: async () => undefined }),
     },
     workspaces: { ref: (id: string) => ({ refresh: async () => ({ id, projectId: "p", workspaceDirectory: work, projectRootPath: path.join(dir, "root") }), archive: async () => void archived.push(id) }) },
   };
@@ -83,7 +84,7 @@ async function setup(opts: Opts = {}) {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse(store.get("run_x")!.updatedAt) + minutesLater * 60_000);
     await (runtime as unknown as { autoArchiveRuns(): Promise<void> }).autoArchiveRuns();
   };
-  return { store, runtime, archived, agentsArchived, sweep, events, fleet };
+  return { store, runtime, archived, agentsArchived, sweep, events, fleet, manager };
 }
 
 const ON = "auto_archive: { enabled: true }\nworkspace: { archive_after: never }\n";
@@ -129,12 +130,20 @@ describe("auto_archive", () => {
     }
   });
 
-  it("never archives a workspace holding unpushed commits (the run is archived, the workspace kept, and the event says why)", async () => {
+  it("keeps a canceled run’s workspace with unpushed commits when auto-archiving the run", async () => {
     const { store, sweep, archived, events } = await setup({ defaults: ON, work: "unpushed" });
     await sweep(60);
     expect(archived).toEqual([]);
     expect(store.get("run_x")!.archivedAt).not.toBeNull();
-    expect(String((await events("run.auto_archived"))[0]!.payload.workspaceReason)).toContain("not pushed");
+    expect((await events("run.auto_archived"))[0]!.payload.workspaceReason).toMatch(/unpushed commits/);
+  });
+
+  it("never archives a workspace holding uncommitted changes (the run is archived, the workspace kept, and the event says why)", async () => {
+    const { store, sweep, archived, events } = await setup({ defaults: ON, work: "uncommitted" });
+    await sweep(60);
+    expect(archived).toEqual([]);
+    expect(store.get("run_x")!.archivedAt).not.toBeNull();
+    expect(String((await events("run.auto_archived"))[0]!.payload.workspaceReason)).toContain("uncommitted");
   });
 
   it("archives the workspace with the run when it is safe (archive_with_run)", async () => {
@@ -210,18 +219,54 @@ describe("auto_archive", () => {
       expect(ctx.archived).toEqual([]);
     });
 
-    it("never archives the held workspace while another run in it is active, or when it holds unpushed work", async () => {
+    it("never archives the held workspace while another run in it is active, or when it holds uncommitted work", async () => {
       const busy = await setup({ defaults: FAILED, status: "failed" });
       runtime = busy.runtime;
       await busy.sweep(6);
       await busy.store.create({ ...structuredClone(busy.store.get("run_x")!), id: "run_y", status: "running", archivedAt: null });
       await sweepWorkspaces(busy.store, 30);
       expect(busy.archived).toEqual([]);
-      const dirty = await setup({ defaults: FAILED, status: "failed", work: "unpushed" });
+      const dirty = await setup({ defaults: FAILED, status: "failed", work: "uncommitted" });
       runtime = dirty.runtime;
       await dirty.sweep(6);
       await sweepWorkspaces(dirty.store, 30);
       expect(dirty.archived).toEqual([]);
+    });
+
+    it("an archived manager archives a workspace with unpushed commits", async () => {
+      const ctx = await setup({ defaults: FAILED, status: "failed", work: "unpushed" });
+      runtime = ctx.runtime;
+      ctx.manager.archivedAt = new Date().toISOString();
+      await sweepWorkspaces(ctx.store, 1);
+      expect(ctx.archived).toEqual(["ws"]);
+    });
+
+    it("a manager archived by someone else ends the keep period: the workspace goes on the next sweep", async () => {
+      const ctx = await setup({ defaults: FAILED, status: "failed" });
+      runtime = ctx.runtime;
+      await sweepWorkspaces(ctx.store, 1);
+      expect(ctx.archived).toEqual([]); // manager alive: still kept
+      ctx.manager.archivedAt = new Date().toISOString();
+      await sweepWorkspaces(ctx.store, 2);
+      expect(ctx.archived).toEqual(["ws"]);
+      expect(ctx.store.get("run_x")!.workspaceArchive).toBe("done");
+    });
+
+    it("an archived manager never archives a workspace with uncommitted work", async () => {
+      const ctx = await setup({ defaults: FAILED, status: "failed", work: "uncommitted" });
+      runtime = ctx.runtime;
+      ctx.manager.archivedAt = new Date().toISOString();
+      await sweepWorkspaces(ctx.store, 1);
+      expect(ctx.archived).toEqual([]);
+    });
+
+    it("the manager archived by auto_archive itself does not cut the keep period short", async () => {
+      const ctx = await setup({ defaults: FAILED, status: "failed" });
+      runtime = ctx.runtime;
+      await ctx.sweep(6);
+      ctx.manager.archivedAt = new Date().toISOString();
+      await sweepWorkspaces(ctx.store, 2);
+      expect(ctx.archived).toEqual([]);
     });
 
     it("is untouched when auto_archive is off", async () => {
@@ -293,7 +338,7 @@ describe("auto_archive", () => {
       expect(ctx.store.get("run_x")!.workspaceArchive).toBe("skipped");
     });
 
-    it("a restartable failed run: a busy agent at the keep deadline is retried, unpushed work is final", async () => {
+    it("a restartable failed run: a busy agent at the keep deadline is retried, uncommitted work is final", async () => {
       const busy = await setup({ defaults: FAILED, status: "failed", extra: [sub("s1", "m", { status: "running" })] });
       await busy.sweep(6);
       await sweepFailedWorkspaces(busy, 25);
@@ -302,7 +347,7 @@ describe("auto_archive", () => {
       busy.fleet.find((agent) => agent.id === "s1")!.status = "idle";
       await sweepFailedWorkspaces(busy, 26);
       expect(busy.archived).toEqual(["ws"]);
-      const dirty = await setup({ defaults: FAILED, status: "failed", work: "unpushed" });
+      const dirty = await setup({ defaults: FAILED, status: "failed", work: "uncommitted" });
       await dirty.sweep(6);
       await sweepFailedWorkspaces(dirty, 25);
       expect(dirty.store.get("run_x")!.workspaceArchive).toBe("skipped");

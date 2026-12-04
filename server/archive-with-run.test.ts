@@ -129,18 +129,17 @@ describe("workspace.archive_with_run", () => {
   });
 });
 
-describe("cancelRun when the record disappears during the cancel", () => {
-  it("returns the canceled run instead of throwing on a missing record", async () => {
+describe("cancelRun after a cleanup error", () => {
+  it("reports the committed cancellation even when applying its effects fails", async () => {
     const { runtime, store } = await setup({ status: "completed" });
     await store.mutate("run_x", (run) => void (run.status = "running"));
-    const apply = (runtime as unknown as { applyEffects: (id: string, effects: unknown) => Promise<void> }).applyEffects.bind(runtime);
-    (runtime as unknown as { applyEffects: unknown }).applyEffects = async (id: string, effects: unknown) => {
-      await apply(id, effects);
-      await store.delete(id);
+    (runtime as unknown as { applyEffects: unknown }).applyEffects = async () => {
+      throw new Error("cleanup unavailable");
     };
-    const run = await runtime.cancelRun("run_x", "gone", "by agent a");
-    expect(run.id).toBe("run_x");
+    const run = await runtime.cancelRun("run_x", "stop", "by agent a");
     expect(run.status).toBe("canceled");
-    expect(store.get("run_x")).toBeUndefined();
+    const reloaded = new RunStore(store.dir);
+    await reloaded.init();
+    expect(reloaded.get(run.id)?.status).toBe("canceled");
   });
 });

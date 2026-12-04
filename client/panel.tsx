@@ -824,6 +824,8 @@ function toneColor(theme: Theme, tone: RunTone): string {
       return semanticColor(theme, "waiting");
     case "running":
       return semanticColor(theme, "running");
+    case "dependency":
+      return semanticColor(theme, "dependency");
     case "paused":
       return semanticColor(theme, "paused");
     case "failed":

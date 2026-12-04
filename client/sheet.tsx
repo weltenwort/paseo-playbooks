@@ -7,6 +7,8 @@ import { addFanoutItemRpc, decideGateRpc, nudgeStepRpc, restartRunRpc, retryStep
 import { askChoices, askTransitionOf, choicesOfGate, destinationOf, gateText, linkify, waitsForHuman } from "../shared/gates";
 import { withDetail } from "../shared/lean";
 import { runningFor } from "../shared/elapsed";
+import { attemptWaitedMs } from "../shared/wait";
+import { formatSlowDuration } from "../shared/slow";
 import { useNow } from "./now";
 import { conditionText } from "../shared/labels";
 import { attemptTimeoutMs, isPaused, isStepLive, restartBlocker, type Gate, type GateChoice, type Playbook, type Run, type RunSummary } from "../shared/types";
@@ -14,6 +16,7 @@ import { SCRIPT_OUTPUT_POLL_MS, checkHeading, formatSeconds, lastLines, scriptAc
 import { STEP_KINDS, stepTitle, stepTitleOf, type Theme } from "./theme";
 import { semanticColor } from "./semantic-colors";
 import { messages } from "./i18n";
+import { RichMarkdown } from "./rich";
 import { detailEn } from "./i18n-detail";
 import { graphEn } from "./i18n-graph";
 import type { Tr } from "./tr";
@@ -144,10 +147,10 @@ export function GateActions(props: { theme: Theme; run: Pick<RunSummary, "id" | 
   };
   return (
     <View style={{ gap: 6 }}>
-      <Markdown>{linkify(text.summary)}</Markdown>
+      <RichMarkdown theme={theme}>{linkify(text.summary)}</RichMarkdown>
       {text.details ? (
         <Section theme={theme} title={t("detail.sheet.details")}>
-          <Markdown>{linkify(text.details)}</Markdown>
+          <RichMarkdown theme={theme}>{linkify(text.details)}</RichMarkdown>
         </Section>
       ) : null}
       {choices.map((choice, index) => {
@@ -401,7 +404,7 @@ export function StepSheet(props: {
             {step.description}
           </Text>
         ) : null}
-        {state ? <Line theme={theme}>{t("detail.sheet.status", { status: statusText(t, state.status) })}{latest ? ` · ${t("detail.sheet.attempt", { n: latest.n })}` : ""}{latest?.waiting && state.status === "running" ? ` · ${t("detail.sheet.waitingTokens", { when: new Date(latest.waiting.until).toLocaleString(locale) })}` : ""}{state.status === "running" && !pendingGate ? ` · ${t("detail.sheet.runningFor", { elapsed: runningFor(latest?.startedAt, now) ?? "—" })}` : ""}</Line> : null}
+        {state ? <Line theme={theme}>{t("detail.sheet.status", { status: statusText(t, state.status) })}{latest ? ` · ${t("detail.sheet.attempt", { n: latest.n })}` : ""}{latest?.waiting && state.status === "running" ? ` · ${t("detail.sheet.waitingTokens", { when: new Date(latest.waiting.until).toLocaleString(locale) })}` : ""}{state.status === "running" && !pendingGate ? ` · ${t("detail.sheet.runningFor", { elapsed: runningFor(latest?.startedAt, now, latest ? attemptWaitedMs(latest, now) : 0) ?? "—" })}${latest && attemptWaitedMs(latest, now) >= 1000 ? ` · ${t("detail.sheet.waitedFor", { elapsed: formatSlowDuration(attemptWaitedMs(latest, now)) })}` : ""}` : ""}</Line> : null}
         {step.kind === "agent" ? (
           <Section theme={theme} title={kindName("agent")}>
             <Line theme={theme} muted>

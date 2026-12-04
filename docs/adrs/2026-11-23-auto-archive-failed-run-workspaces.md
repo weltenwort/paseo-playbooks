@@ -2,8 +2,9 @@
 
 ## Status
 
-Accepted. Extends [auto_archive](2026-11-20-auto-archive-runs.md): replaces its rule that the
-workspace of every ended run goes with the run, for a failed run that can be restarted.
+Superseded by [2026-12-01-archived-manager-archives-failed-workspace.md](2026-12-01-archived-manager-archives-failed-workspace.md) (an archived manager ends the keep period). It extended (its unpushed-commits keep: also superseded by [2026-12-01-archive-ignores-unpushed-commits.md](2026-12-01-archive-ignores-unpushed-commits.md))
+[auto_archive](2026-11-20-auto-archive-runs.md): replaces its rule that the workspace of every ended run goes
+with the run, for a failed run that can be restarted.
 
 ## Context
 

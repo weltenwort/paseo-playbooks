@@ -7,7 +7,7 @@ import { listWorkspaceAgents, quotaLimitationRpc, startRun } from "../shared/con
 import type { Playbook, VarValue } from "../shared/types";
 import { sanitizeWorkspaceName, WORKSPACE_NAME_MAX } from "../shared/workspace-name";
 import { PriorityStepper } from "./priority-stepper";
-import { chosenPriority, inputErrors, playbookPriority, showsPriority, type RunProject } from "./run-form";
+import { projectTarget, chosenPriority, inputErrors, playbookPriority, showsPriority, type RunProject } from "./run-form";
 import { draftOf } from "./run-priority";
 import { useTranslation } from "@getpaseo/plugin/client";
 import { messages } from "./i18n";
@@ -52,6 +52,8 @@ export function StartForm(props: {
   theme: Theme;
   playbook: Playbook;
   workspaceId: string;
+  /** A project with no workspace: the registry's id and root checkout (`workspaceId` is empty); the run starts in a new workspace. */
+  project?: { id: string; root: string };
   /** "current": the workspace's agent manages the run here; "agent": a new manager in this workspace; "workspace": a new worktree and manager. */
   target: StartTarget;
   onClose(): void;
@@ -76,12 +78,12 @@ export function StartForm(props: {
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const listAgents = useRpc(listWorkspaceAgents);
-  const agents = useQuery({ queryKey: ["playbooks", "agents", props.workspaceId], queryFn: () => listAgents({ workspaceId: props.workspaceId }) });
+  const agents = useQuery({ queryKey: ["playbooks", "agents", props.workspaceId], queryFn: () => listAgents({ workspaceId: props.workspaceId }), enabled: props.workspaceId !== "" });
   const fetchQuota = useRpc(quotaLimitationRpc);
   const quota = useQuery({
     queryKey: ["playbooks", "quota-pacing", props.projectId, props.workspaceId],
     queryFn: () => fetchQuota({ workspaces: [{ projectId: props.projectId!, workspaceId: props.workspaceId }] }),
-    enabled: props.projectId !== undefined,
+    enabled: props.projectId !== undefined && props.workspaceId !== "",
   });
   const showPriority = showsPriority(quota.data?.projects.find((project) => project.projectId === props.projectId));
   /** The run's priority as chosen in the form (starts at the playbook's own); sent only when it differs from it. */
@@ -89,9 +91,11 @@ export function StartForm(props: {
   const [priority, setPriority] = useState(() => draftOf(defaultPriority));
   const [priorityHint, setPriorityHint] = useState(false);
   const current = props.target === "current";
+  /** A manager.mode: none playbook has no agent to choose: the plugin drives it, in this workspace for the "current" target. */
+  const managerless = playbook.managerMode === "none";
   /** The current agent: the most recent agent of the workspace that manages no active run. */
-  const manager = current ? agents.data?.agents.find((agent) => !agent.managing) ?? null : null;
-  const blocked = current && (agents.isLoading || manager === null);
+  const manager = current && !managerless ? agents.data?.agents.find((agent) => !agent.managing) ?? null : null;
+  const blocked = current && !managerless && (agents.isLoading || manager === null);
   /** Descriptions the user opened with the (i) icon: shown inline under the row, until toggled again. */
   const [info, setInfo] = useState<Set<string>>(() => new Set());
   const toggleInfo = (name: string) =>
@@ -123,10 +127,11 @@ export function StartForm(props: {
       const agentId = manager?.id;
       const result = await start({
         workspaceId: props.workspaceId,
+        ...(props.project ? { project: props.project } : {}),
         playbook: playbook.id,
         inputs,
         force,
-        sameWorkspace: props.target === "agent",
+        sameWorkspace: props.target === "agent" || (current && managerless),
         ...(props.target === "workspace" && sanitizeWorkspaceName(workspaceName) ? { workspaceName: sanitizeWorkspaceName(workspaceName)! } : {}),
         ...(agentId ? { agentId } : {}),
         ...(showPriority && chosenPriority(priority.value, playbook) !== undefined ? { priority: chosenPriority(priority.value, playbook)! } : {}),
@@ -172,11 +177,13 @@ export function StartForm(props: {
             />
           </View>
         ) : null}
-        <Text style={{ color: current && !agents.isLoading && !manager ? semanticColor(theme, "waiting") : theme.colors.foregroundMuted, fontSize: 12 }}>
+        <Text style={{ color: current && !managerless && !agents.isLoading && !manager ? semanticColor(theme, "waiting") : theme.colors.foregroundMuted, fontSize: 12 }}>
           {props.target === "workspace"
             ? t("form.newWorkspaceNote")
             : props.target === "agent"
               ? t("form.newAgentNote")
+              : managerless
+              ? t("form.managerlessNote")
               : agents.isLoading
               ? t("form.findingAgent")
               : manager
@@ -307,6 +314,8 @@ export function RunPlaybookForm(props: {
   theme: Theme;
   playbooks: Playbook[];
   workspaceId: string;
+  /** A project with no workspace: its id and root checkout (`workspaceId` is empty). */
+  project?: { id: string; root: string };
   onClose(): void;
   onStarted(result: { workspaceId: string; managerAgentId: string; sameWorkspace: boolean }): void;
   compact: boolean;
@@ -364,6 +373,7 @@ export function RunPlaybookForm(props: {
       theme={theme}
       playbook={playbook}
       workspaceId={props.workspaceId}
+      {...(props.project ? { project: props.project } : {})}
       target="workspace"
       title={t("form.runPlaybook")}
       picker={picker}
@@ -454,7 +464,7 @@ export function OverviewRunForm(props: {
   const playbooks = (project && props.playbooksOf.get(project.projectId)) || [];
   const picker = <ProjectPicker theme={props.theme} projects={props.projects} selected={selected} onSelect={setSelected} />;
   if (project && playbooks.length > 0) {
-    return <RunPlaybookForm key={project.projectId} theme={props.theme} playbooks={playbooks} workspaceId={project.workspaceId} compact={props.compact} lead={picker} projectId={project.projectId} onClose={props.onClose} onStarted={props.onStarted} />;
+    return <RunPlaybookForm key={project.projectId} theme={props.theme} playbooks={playbooks} {...projectTarget(project)} compact={props.compact} lead={picker} projectId={project.projectId} onClose={props.onClose} onStarted={props.onStarted} />;
   }
   // No project chosen yet: only the selector, no Start.
   return (

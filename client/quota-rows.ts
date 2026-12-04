@@ -102,6 +102,8 @@ export interface ProjectRow {
   sets: SetRow[];
   /** The burn rate learned per playbook of the project, with the reset controls' data. */
   burnRates: QuotaBurnRate[];
+  /** Burn rate limiting is switched off for the project (ADR 2026-12-01-project-limit-switches): it is not paced nor capped, whatever its limits say. */
+  disabled: boolean;
   /** Worst state over every set and provider. */
   tone: Tone;
   pacing: boolean;
@@ -254,6 +256,7 @@ export function projectRows(data: QuotaLimitation): ProjectRow[] {
       label: project.label,
       sets,
       burnRates: project.burnRates ?? [],
+      disabled: project.disabled?.burnRate === true,
       tone,
       pacing,
       percents: [...new Set(project.limits.filter((limits) => limits.pacing).map((limits) => limits.usablePercent))],

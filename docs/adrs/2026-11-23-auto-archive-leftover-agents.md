@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Refines [auto_archive: a failed run's workspace follows its restartability](2026-11-23-auto-archive-failed-run-workspaces.md):
+Accepted, except the unpushed-commits keep: Superseded by [2026-12-01-archive-ignores-unpushed-commits.md](2026-12-01-archive-ignores-unpushed-commits.md). Refines [auto_archive: a failed run's workspace follows its restartability](2026-11-23-auto-archive-failed-run-workspaces.md):
 that decision's "a refusal is written once" now applies only to refusals that cannot clear.
 
 ## Context

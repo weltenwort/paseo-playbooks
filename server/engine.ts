@@ -228,6 +228,8 @@ function createRun(input: NewRunInput, inputs: Record<string, VarValue>, kind: "
     seenAt: null,
     pausedAt: null,
     rateHold: null,
+    waitedMs: 0,
+    waitingSince: null,
     rateNote: null,
     priority: input.priority ?? null,
     priorityOverride: input.priorityOverride ?? null,
@@ -581,11 +583,11 @@ export interface StartedStep {
   prompt: string;
 }
 
-/** Records a new attempt for a ready agent step. */
+/** Records a new attempt for a ready agent step. `guardUnarmed`: the readonly guard's starting snapshot could not be read. */
 export function startAttempt(
   run: Run,
   stepId: string,
-  input: { agentId: string; brief: string; now: string; readonlySnapshot: string | null },
+  input: { agentId: string; brief: string; now: string; readonlySnapshot: string | null; guardUnarmed?: boolean },
 ): StartedStep {
   assertLive(run, stepId);
   const step = stepDef(run, stepId);
@@ -613,12 +615,16 @@ export function startAttempt(
     outcome: null,
     turnEnd: null,
     readonlySnapshot: input.readonlySnapshot,
+    infraFailure: null,
+    guardUnarmed: input.guardUnarmed ?? false,
     reminded: false,
     silenceReminded: false,
     reopenedAt: null,
     timeoutMs: timeout.timeoutMs ?? null,
     checks: 0,
     nextCheckAt: null,
+    dependencyWait: null,
+    waitedMs: 0,
     job: null,
     noRetry: false,
     tier: step.agent?.tier ?? null,
@@ -648,6 +654,7 @@ export function startAttempt(
   state.status = "running";
   state.feedback = null;
   log(run, input.now, "step_started", stepId, `attempt ${n}, agent ${input.agentId}`);
+  if (input.guardUnarmed) log(run, input.now, "guard_not_armed", stepId, `attempt ${n}: the readonly guard is not armed: the checkout could not be read at the start of the step (even after retries), so its changes are not checked at the end`);
   attempt.prompt = sections.join("\n\n");
   return { attempt, prompt: attempt.prompt };
 }
@@ -1396,7 +1403,9 @@ function followOutcome(run: Run, step: Step, outcome: string, summary: string, n
       endFlow(run, step, "failed", `step "${step.id}" ended with "${outcome}"`, now, fx);
       break;
     case "retry": {
-      const counted = state.attempts.filter((a) => a.turnEnd !== "lost").length;
+      // An attempt that failed on an unreadable checkout is infrastructure, not the step's fault: it uses no retry (3 per step at most).
+      const infra = state.attempts.filter((a) => a.infraFailure).length;
+      const counted = state.attempts.filter((a) => a.turnEnd !== "lost" && !a.infraFailure).length + Math.max(0, infra - MAX_FREE_INFRA_RETRIES);
       if (counted <= step.retries && !state.attempts.at(-1)!.noRetry) {
         state.status = "ready";
         state.feedback = summary ? `Previous attempt failed: ${summary}` : null;
@@ -1442,6 +1451,25 @@ function askChoiceOutputs(run: Run, step: Step, choice: AskChoice, comment: stri
   return checked.outputs;
 }
 
+/**
+ * The labels of a gate step's choices that contain a template, rendered like the gate text. A label whose
+ * references are unset or empty, or that renders to nothing, keeps its declared text (the buttons never go blank).
+ */
+function renderChoiceLabels(step: Step, context: Record<string, unknown>): Record<string, string> | undefined {
+  const labels: Array<[string, string]> = [];
+  for (const choice of step.choices) {
+    const refs = templateRefs(choice.label);
+    if (refs.length === 0) continue;
+    if (refs.some((ref) => {
+      const value = lookup(context, ref);
+      return value === undefined || value === null || value === "";
+    })) continue;
+    const rendered = renderTemplate(choice.label, context).trim();
+    if (rendered) labels.push([choice.id, rendered]);
+  }
+  return labels.length > 0 ? Object.fromEntries(labels) : undefined;
+}
+
 /** Opens the human gate of a ready gate step. */
 export function requestGate(run: Run, stepId: string, summary: string, now: string, details = ""): Gate {
   assertLive(run, stepId);
@@ -1450,7 +1478,9 @@ export function requestGate(run: Run, stepId: string, summary: string, now: stri
   if (step.kind !== "gate") throw new EngineError(`step "${stepId}" is not a gate`);
   if (state.status !== "ready") throw new EngineError(`gate "${stepId}" is ${state.status}, not ready`);
   // The question may read the run's inputs and the outputs of earlier steps ({{ steps.<id>.outputs.<name> }}).
-  const question = step.gate ? renderTemplate(step.gate, templateContext(run)) : step.gate;
+  const context = templateContext(run);
+  const question = step.gate ? renderTemplate(step.gate, context) : step.gate;
+  const choiceLabels = renderChoiceLabels(step, context);
   const gate: Gate = {
     id: `${stepId}-${state.attempts.length + run.gates.filter((g) => g.stepId === stepId).length + 1}`,
     kind: "gate",
@@ -1467,6 +1497,7 @@ export function requestGate(run: Run, stepId: string, summary: string, now: stri
     decidedBy: null,
     decidedVia: null,
     decidedAt: null,
+    ...(choiceLabels ? { choiceLabels } : {}),
     ...openDecider(step.decider),
   };
   run.gates.push(gate);
@@ -1898,10 +1929,20 @@ export function holdEpisodeState(run: Run): "armed" | "told" | "released" {
   return "armed";
 }
 
+/** Attempts of one step that failed on an unreadable checkout and still do not use one of its retries. */
+const MAX_FREE_INFRA_RETRIES = 3;
+
 /** Marks a failed or timed-out readonly check on the current attempt. */
-export function markReadonlyViolation(run: Run, stepId: string, detail: string, now: string, kind: "readonly" | "isolation" | "gitlink" = "readonly"): void {
+export function markReadonlyViolation(run: Run, stepId: string, detail: string, now: string, kind: "readonly" | "isolation" | "gitlink" | "infra" = "readonly"): void {
   const attempt = currentAttempt(run, stepId);
   if (!attempt) return;
+  if (kind === "infra") {
+    // Not a change to the checkout: the guard could not read it (after retries). Retryable, never a violation.
+    attempt.infraFailure = "infra_unreadable_checkout";
+    attempt.report = { outcome: "failure", summary: `infrastructure error (infra_unreadable_checkout): ${detail}; the readonly/isolation guard could not tell whether the checkout changed (the host or disk is overloaded?). Not a violation: retry the step`, outputs: {} };
+    log(run, now, "infra_unreadable_checkout", stepId, detail);
+    return;
+  }
   if (kind === "isolation") {
     attempt.report = { outcome: "failure", summary: `isolation guard: the step changed the workspace checkout instead of the run's worktree (${run.worktree?.path ?? "?"}): ${detail}`, outputs: {} };
     log(run, now, "isolation_violation", stepId, detail);

@@ -1,4 +1,4 @@
-export type LaneTone = "running" | "waiting" | "paused" | "done" | "seen" | "failed";
+export type LaneTone = "running" | "waiting" | "dependency" | "paused" | "done" | "seen" | "failed";
 
 export type LaneChildStatus = "pending" | "starting" | "running" | "completed" | "failed" | "canceled" | "not_started";
 

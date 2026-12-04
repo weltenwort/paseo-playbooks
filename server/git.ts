@@ -4,8 +4,8 @@ import { assertBranchName, assertNotOption } from "./branch-name";
 
 const run = promisify(execFile);
 
-export async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await run("git", ["-C", cwd, ...args], { maxBuffer: 16 * 1024 * 1024 });
+export async function git(cwd: string, args: string[], options: { timeoutMs?: number } = {}): Promise<string> {
+  const { stdout } = await run("git", ["-C", cwd, ...args], { maxBuffer: 16 * 1024 * 1024, ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}) });
   return stdout;
 }
 
@@ -40,20 +40,46 @@ export async function removedGitlinks(cwd: string, baseSha: string): Promise<str
   }
 }
 
-/** HEAD plus `git status --porcelain` (ignored files excluded). Null outside a git checkout. */
-export async function checkoutSnapshot(cwd: string): Promise<string | null> {
-  try {
-    const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
-    const status = await git(cwd, ["status", "--porcelain=v1", "--untracked-files=all"]);
-    return `${head}\n${status}`;
-  } catch {
-    return null;
+/** Longest a single git read of the checkout guard may take (a slow disk or NFS can be far over a second). */
+export const CHECKOUT_READ_TIMEOUT_MS = 30_000;
+/** Pauses between the reads of one snapshot: it is read at most `1 + CHECKOUT_READ_BACKOFF_MS.length` times. */
+export const CHECKOUT_READ_BACKOFF_MS = [200, 600];
+/** The detail of a snapshot that still could not be read after the retries: an infrastructure error, not a change. */
+export const UNREADABLE_CHECKOUT = "the checkout could not be read";
+
+/** How the guard reads git; tests inject a flaky one. */
+export interface CheckoutReader {
+  read?: (cwd: string, args: string[], timeoutMs: number) => Promise<string>;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+  backoffMs?: number[];
+}
+
+/**
+ * HEAD plus `git status --porcelain` (ignored files excluded). Null when the checkout could not be read: not a git
+ * checkout, or the reads failed or timed out on every try (each read is bounded by `CHECKOUT_READ_TIMEOUT_MS` and the
+ * pair is retried after 200 ms then 600 ms, so a loaded host or a slow NFS is not mistaken for a change).
+ */
+export async function checkoutSnapshot(cwd: string, reader: CheckoutReader = {}): Promise<string | null> {
+  const read = reader.read ?? ((dir: string, args: string[], timeoutMs: number) => git(dir, args, { timeoutMs }));
+  const sleep = reader.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const timeoutMs = reader.timeoutMs ?? CHECKOUT_READ_TIMEOUT_MS;
+  const backoff = reader.backoffMs ?? CHECKOUT_READ_BACKOFF_MS;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const head = (await read(cwd, ["rev-parse", "HEAD"], timeoutMs)).trim();
+      const status = await read(cwd, ["status", "--porcelain=v1", "--untracked-files=all"], timeoutMs);
+      return `${head}\n${status}`;
+    } catch {
+      if (attempt >= backoff.length) return null;
+      await sleep(backoff[attempt]!);
+    }
   }
 }
 
 /** Describes what changed between two snapshots, or null when identical. */
 export function snapshotDiff(before: string, after: string | null): string | null {
-  if (after === null) return "the checkout could not be read";
+  if (after === null) return UNREADABLE_CHECKOUT;
   if (before === after) return null;
   const [headBefore, ...statusBefore] = before.split("\n");
   const [headAfter, ...statusAfter] = after.split("\n");
@@ -68,10 +94,11 @@ export function snapshotDiff(before: string, after: string | null): string | nul
  * Like `snapshotDiff`, for the original workspace checkout of an isolated run: a HEAD that only
  * fast-forwarded (the baseline commit is an ancestor of the current one) is not a violation, as the
  * checkout is synced to origin outside the run. A rewind, a switch to another line of history or any
- * change to the working tree still is.
+ * change to the working tree still is. Returns `UNREADABLE_CHECKOUT` when the checkout could not be read (not a change:
+ * callers treat it as an infrastructure error).
  */
-export async function checkoutViolationSince(cwd: string, baseline: string): Promise<string | null> {
-  const after = await checkoutSnapshot(cwd);
+export async function checkoutViolationSince(cwd: string, baseline: string, reader: CheckoutReader = {}): Promise<string | null> {
+  const after = await checkoutSnapshot(cwd, reader);
   const detail = snapshotDiff(baseline, after);
   if (detail === null || after === null) return detail;
   const headBefore = baseline.split("\n")[0] ?? "";
@@ -205,16 +232,16 @@ export async function freshenCheckout(cwd: string, branch: string): Promise<{ up
 }
 
 /**
- * Work in `cwd` that archiving its workspace could hide: uncommitted changes (untracked files included) or commits on a local
- * branch that no remote has. Null when there is none, or when `cwd` is not a git checkout.
+ * Work in `cwd` to protect during cleanup. Cancellation also checks for commits absent from the remotes.
+ * Returns null when there is no such work, or when `cwd` is not a git checkout.
  */
-export async function unsavedWork(cwd: string): Promise<string | null> {
+export async function unsavedWork(cwd: string, includeUnpushed = false): Promise<string | null> {
   try {
     await git(cwd, ["rev-parse", "--git-dir"]);
   } catch {
     return null;
   }
   if ((await git(cwd, ["status", "--porcelain"])).trim()) return "it has uncommitted changes";
-  if ((await git(cwd, ["log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"])).trim()) return "it has commits that are not pushed";
+  if (includeUnpushed && (await git(cwd, ["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"])).trim()) return "it has unpushed commits";
   return null;
 }

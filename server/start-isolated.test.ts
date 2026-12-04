@@ -2,6 +2,8 @@ import { cp, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as engine from "./engine";
+import { loadPlaybooks } from "./loader";
 import { Runtime } from "./runtime";
 import { RunStore } from "./store";
 import { managerTools } from "./tools";
@@ -16,7 +18,7 @@ afterEach(async () => {
 
 const STEPS = "steps:\n  - id: a\n    role: { name: implementer, agent: { provider: claude, model: claude-haiku-5-5 } }\n";
 
-async function setup() {
+async function setup(opts: { createGate?: Promise<void>; createFails?: { value: boolean } } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "start-iso-"));
   temps.push(dir);
   const root = path.join(dir, ".paseo/plugins/playbooks");
@@ -45,6 +47,8 @@ async function setup() {
     workspaces: {
       ref: (id: string) => ({ ...workspaceFor(id), refresh: async () => workspaceFor(id) }),
       create: async () => {
+        await opts.createGate;
+        if (opts.createFails?.value) throw new Error("pod did not start");
         const id = `new-${newWorkspaces.length + 1}`;
         newWorkspaces.push(id);
         return workspaceFor(id);
@@ -58,11 +62,11 @@ async function setup() {
   vi.spyOn(runtime, "isSidekick").mockImplementation(async (id: string) => id === "sidekick");
   const start = managerTools(runtime).find((tool) => tool.name === "start_playbook")!;
   const call = (agentId: string, workspaceId: string | null, input: Record<string, unknown>) =>
-    (start.execute as (input: unknown, ctx: unknown) => Promise<{ isError?: boolean; text: string; structuredContent?: { workspaceId: string } }>)(
+    (start.execute as (input: unknown, ctx: unknown) => Promise<{ isError?: boolean; text: string; structuredContent?: { workspaceId: string; runId?: string; reused?: boolean; reason?: string; status?: string } }>)(
       { inputs: {}, autoStart: true, ...input },
       { agent: { id: agentId, workspaceId, cwd: dir } },
     );
-  return { call, managers, newWorkspaces };
+  return { call, managers, newWorkspaces, store, dir };
 }
 
 describe("start_playbook and isolation: worktree", () => {
@@ -131,18 +135,107 @@ describe("start_playbook and isolation: worktree", () => {
 });
 
 describe("start_playbook right after another start with the same inputs", () => {
-  it("refuses the second start while the first one's run record does not exist yet, and says so for its run id", async () => {
+  it("returns the existing run (reused) instead of a second one while its run record does not exist yet", async () => {
     const { call, newWorkspaces, managers } = await setup();
     const first = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "7" } });
     expect(first.isError).toBeFalsy();
-    const runId = (first.structuredContent as unknown as { runId: string }).runId;
+    expect(first.structuredContent?.reused).toBe(false);
+    const runId = first.structuredContent!.runId;
     const again = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "7" } });
-    expect(again.isError).toBe(true);
-    expect(again.text).toContain(runId);
-    expect(again.text).toMatch(/still starting/);
+    expect(again.isError).toBeFalsy();
+    expect(again.structuredContent).toMatchObject({ runId, status: "starting", reused: true, reason: "same_inputs" });
+    expect(again.text).toMatch(/NOT started again/);
     expect(newWorkspaces).toEqual(["new-1"]);
     expect(managers).toHaveLength(1);
     const other = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "8" } });
-    expect(other.isError).toBeFalsy();
+    expect(other.structuredContent?.reused).toBe(false);
+    expect(newWorkspaces).toHaveLength(2);
+  });
+
+  it("treats inputs as identical whatever the key order, and defaults as the explicit default", async () => {
+    const { call, newWorkspaces } = await setup();
+    await call("sidekick", "ws-hidden", { playbook: "iso" });
+    const again = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "x" } });
+    expect(again.structuredContent?.reused).toBe(true);
+    expect(newWorkspaces).toHaveLength(1);
+  });
+
+  it("allow_duplicate: true starts a second run", async () => {
+    const { call, newWorkspaces } = await setup();
+    const first = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "7" } });
+    const second = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "7" }, allow_duplicate: true });
+    expect(second.structuredContent?.reused).toBe(false);
+    expect(second.structuredContent?.runId).not.toBe(first.structuredContent?.runId);
+    expect(newWorkspaces).toHaveLength(2);
+  });
+
+  it("a retry made while the workspace is still being created (the tool call timed out) does not create a second workspace", async () => {
+    let release!: () => void;
+    const createGate = new Promise<void>((resolve) => (release = resolve));
+    const { call, newWorkspaces } = await setup({ createGate });
+    const slow = call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "9" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const retry = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "9" } });
+    expect(retry.isError).toBeFalsy();
+    expect(retry.structuredContent).toMatchObject({ status: "starting", reused: true });
+    expect(retry.text).toMatch(/still being created/);
+    release();
+    const done = await slow;
+    expect(done.structuredContent?.runId).toBe(retry.structuredContent?.runId);
+    expect(newWorkspaces).toHaveLength(1);
+  });
+
+  it("a failed start leaves nothing behind: the retry really starts", async () => {
+    const createFails = { value: true };
+    const { call, newWorkspaces } = await setup({ createFails });
+    const failed = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "3" }, request_id: "r1" });
+    expect(failed.isError).toBe(true);
+    createFails.value = false;
+    const retry = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "3" }, request_id: "r1" });
+    expect(retry.isError).toBeFalsy();
+    expect(retry.structuredContent?.reused).toBe(false);
+    expect(newWorkspaces).toHaveLength(1);
+  });
+
+  it("request_id: the same id returns the same run, even with allow_duplicate, and waits for a start still going", async () => {
+    let release!: () => void;
+    const createGate = new Promise<void>((resolve) => (release = resolve));
+    const { call, newWorkspaces } = await setup({ createGate });
+    const first = call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "5" }, request_id: "k" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const retry = call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "5" }, request_id: "k", allow_duplicate: true });
+    release();
+    const [a, b] = await Promise.all([first, retry]);
+    expect(b.structuredContent).toMatchObject({ runId: a.structuredContent?.runId, reused: true, reason: "request_id" });
+    expect(newWorkspaces).toHaveLength(1);
+    const later = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "5" }, request_id: "k" });
+    expect(later.structuredContent).toMatchObject({ runId: a.structuredContent?.runId, reused: true });
+    const clash = await call("sidekick", "ws-hidden", { playbook: "iso", inputs: { n: "6" }, request_id: "k" });
+    expect(clash.isError).toBe(true);
+    expect(clash.text).toMatch(/request_id/);
+  });
+
+  it("an active run is reused with its real status; once it ended it is not", async () => {
+    const { call, newWorkspaces, store, dir } = await setup();
+    const playbook = (await loadPlaybooks(dir, { projectId: "p" })).entries.find((e) => e.id === "plain")!.playbook!;
+    const run = engine.newRun({ id: "run_old", playbook, workspaceId: "ws-old", workspaceDir: dir, projectId: "p", branch: "b", managerAgentId: "m", inputs: { n: "x" }, now: new Date().toISOString() });
+    await store.create(run);
+    const reused = await call("agent", "ws-user", { playbook: "plain" });
+    expect(reused.structuredContent).toMatchObject({ runId: "run_old", reused: true, status: run.status });
+    expect(newWorkspaces).toHaveLength(0);
+    await store.mutate("run_old", (current) => void Object.assign(current, { status: "completed" }));
+    const fresh = await call("agent", "ws-user", { playbook: "plain" });
+    expect(fresh.structuredContent).toMatchObject({ reused: false });
+    expect(fresh.structuredContent?.runId).not.toBe("run_old");
+    expect(newWorkspaces).toHaveLength(1);
+  });
+});
+
+describe("start_playbook parameters", () => {
+  it("accepts allow_duplicate and request_id, refuses an empty request_id", () => {
+    const start = managerTools(null as never).find((tool) => tool.name === "start_playbook")!;
+    expect(start.input.safeParse({ playbook: "x", allow_duplicate: true, request_id: "a" }).success).toBe(true);
+    expect(start.input.safeParse({ playbook: "x", request_id: "" }).success).toBe(false);
+    expect(start.description).toMatch(/list_runs/);
   });
 });

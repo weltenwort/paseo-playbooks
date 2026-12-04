@@ -5,9 +5,16 @@ import { WorkspaceBadgesSchema } from "./workspace-badges";
 import { QuotaLimitationSchema } from "./quota-limitation";
 import { AdmissionStatusSchema, PlaybookEntrySchema, ProfileInfoSchema, RoleSchema, RunSchema, GateWaitConditionSchema, StepSchema, RunSummarySchema, ScriptOutputSchema, VarValueSchema } from "./types";
 
+/** A project of the daemon's registry, by id and root checkout: for a project that has no workspace. */
+export const ProjectCheckoutSchema = z.object({ id: z.string(), root: z.string() });
+
 export const listPlaybooks = defineRpc({
   name: "playbooks.list",
-  input: z.object({ workspaceId: z.string() }),
+  input: z.object({
+    workspaceId: z.string(),
+    /** A project with no workspace (`workspaceId` empty): its id and root checkout, which must be in the daemon's project registry. */
+    project: ProjectCheckoutSchema.optional(),
+  }),
   output: z.object({
     roots: z.array(z.string()),
     exists: z.boolean(),
@@ -121,6 +128,8 @@ export const startRun = defineRpc({
   name: "runs.start",
   input: z.object({
     workspaceId: z.string(),
+    /** With an empty `workspaceId`: the project with no workspace to start in; the run always gets a new workspace (`agentId` and `sameWorkspace` are ignored). */
+    project: ProjectCheckoutSchema.optional(),
     playbook: z.string(),
     inputs: z.record(z.string(), VarValueSchema),
     /** Start even when an active run of this playbook has the same inputs. */
@@ -338,6 +347,13 @@ export const analyticsStateRpc = defineRpc({
   output: AnalyticsSchema,
 });
 
+/** Switches a project's burn rate limiting or off hours off, or back on, from their tabs (ADR 2026-12-01-project-limit-switches). Idempotent. */
+export const setLimitSwitchRpc = defineRpc({
+  name: "quota.set_limit_switch",
+  input: z.object({ projectId: z.string().min(1), kind: z.enum(["burnRate", "offHours"]), off: z.boolean() }),
+  output: z.object({ changed: z.boolean(), off: z.boolean() }),
+});
+
 /** The Burn rate limiting tab: the resolved limits per project, and per provider its usage windows, allowed-so-far values, reservations, headroom, held runs and exhausted marks. */
 export const quotaLimitationRpc = defineRpc({
   name: "quota.limitation",
@@ -371,6 +387,25 @@ export const listSidekicksRpc = defineRpc({
   output: z.object({ projects: z.array(SidekickProjectSchema) }),
 });
 
+/** Conversation status for the project manager dropdown. */
+export const listProjectManagersRpc = defineRpc({
+  name: "project-manager.list",
+  input: z.object({}),
+  output: z.object({
+    managers: z.array(z.object({
+      projectId: z.string(),
+      status: z.enum(["waiting", "running", "failed", "attention", "idle"]),
+    })),
+  }),
+});
+
+/** Resolves a registered project and creates or reuses its manager conversation. */
+export const openProjectManagerRpc = defineRpc({
+  name: "project-manager.open",
+  input: z.object({ projectId: z.string() }),
+  output: z.object({ projectId: z.string(), workspaceId: z.string(), agentId: z.string(), created: z.boolean() }),
+});
+
 /** Opens a project's Sidekick: creates its hidden workspace and agent on first use, and returns the agent to chat with. */
 export const openSidekickRpc = defineRpc({
   name: "sidekick.open",
@@ -390,4 +425,11 @@ export const saveSidekickAttachmentRpc = defineRpc({
   name: "sidekick.save-attachment",
   input: z.object({ fileName: z.string().min(1), dataBase64: z.string().min(1) }),
   output: z.object({ path: z.string() }),
+});
+
+/** Reads an image a reply or gate body points at by path, under the host's allowed roots, and returns it as a data URL. */
+export const readRichImageRpc = defineRpc({
+  name: "rich.read-image",
+  input: z.object({ path: z.string().min(1).max(4096) }),
+  output: z.object({ dataUrl: z.string(), bytes: z.number() }),
 });

@@ -1,5 +1,5 @@
 /** Our badges in the order they appear on a row. */
-export const BADGE_ORDER = ["playbook-run", "playbook-state", "playbook-attention"] as const;
+export const BADGE_ORDER = ["playbook-run", "playbook-state", "playbook-attention", "project-playbooks-manager"] as const;
 export type BadgeItemId = (typeof BADGE_ORDER)[number];
 
 /** The badge that carries the row's leading separator: the first of `rendered` in BADGE_ORDER, null when none renders. */

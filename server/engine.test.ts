@@ -17,7 +17,7 @@ import {
 } from "./engine";
 import { resolveRunInputs } from "./engine";
 import { isPaused } from "../shared/types";
-import { findGate, restartRun } from "./engine";
+import { findGate, markReadonlyViolation, restartRun } from "./engine";
 import { loadPlaybooks } from "./loader";
 
 const EXAMPLES = path.resolve(__dirname, "..", "examples");
@@ -222,6 +222,32 @@ describe("engine", () => {
     runStep(r, "implement", "failure");
     expect(r.status).toBe("failed");
     expect(r.failure).toMatch(/failed after 2 attempt/);
+  });
+
+  it("an attempt that failed on an unreadable checkout is infrastructure: it uses no retry and is not a violation", () => {
+    const r = run();
+    runStep(r, "investigate", "success");
+    for (let n = 0; n < 3; n += 1) {
+      startAttempt(r, "implement", { agentId: `a${n}`, brief: "", now: now(), readonlySnapshot: null });
+      markReadonlyViolation(r, "implement", "the checkout could not be read", now(), "infra");
+      endTurn(r, `a${n}`, { turnEnd: "completed", lastMessage: "…", now: now() });
+      completeStep(r, "implement", { outcome: "failure", now: now() });
+      expect(readySteps(r)).toEqual(["implement"]);
+    }
+    expect(r.steps.implement!.attempts[0]).toMatchObject({ infraFailure: "infra_unreadable_checkout" });
+    expect(r.history.some((event) => event.type === "infra_unreadable_checkout" && event.detail === "the checkout could not be read")).toBe(true);
+    expect(r.history.some((event) => event.type === "readonly_violation" || event.type === "isolation_violation")).toBe(false);
+    // The step's own retries still apply to real failures.
+    runStep(r, "implement", "failure");
+    runStep(r, "implement", "failure");
+    expect(r.status).toBe("failed");
+  });
+
+  it("records that the readonly guard is not armed when the starting snapshot could not be read", () => {
+    const r = run();
+    startAttempt(r, "investigate", { agentId: "inv", brief: "", now: now(), readonlySnapshot: null, guardUnarmed: true });
+    expect(r.steps.investigate!.attempts[0]!.guardUnarmed).toBe(true);
+    expect(r.history.some((event) => event.type === "guard_not_armed" && event.stepId === "investigate")).toBe(true);
   });
 
   it("refuses unknown choices and a missing required comment", () => {

@@ -25,6 +25,19 @@ function summary(extra: Partial<RunSummary> & { stepStatuses?: string[] } = {}):
 }
 const gate = { status: "pending", stepId: "s1" };
 
+describe("role deciding a gate", () => {
+  const roleGate = { status: "pending", stepId: "s1", escalated: null, decider: { by: "role", role: "advisor" } };
+  it("keeps the row running and marks the state badge with the role", () => {
+    const run = summary({ gates: [roleGate] as never });
+    expect(runBadge(run).state).toBe("running");
+    expect(stateBadge(run)).toMatchObject({ kind: "running", tone: "info", role: "advisor" });
+    expect(attentionOf(run, false)).toBeNull();
+  });
+  it("shows no role once it escalated to a human", () => {
+    expect(stateBadge(summary({ gates: [{ ...roleGate, escalated: {} }] as never }))).toBeNull();
+  });
+});
+
 describe("run badge", () => {
   it("maps each state to a tone, with the step count", () => {
     expect(runBadge(summary())).toMatchObject({ state: "running", tone: "info", done: 1, total: 3, playbook: "Build" });
@@ -184,7 +197,7 @@ describe("row colour (one semantic state for every badge, not the dot)", () => {
     expect(rowTone(summary({ status: "canceled" }))).toBeNull();
   });
   it("covers every run state", () => {
-    expect(Object.keys(STATE_ROW_TONES).sort()).toEqual(["canceled", "done", "failed", "held", "paused", "ready", "running", "waiting"]);
+    expect(Object.keys(STATE_ROW_TONES).sort()).toEqual(["canceled", "dependency", "done", "failed", "held", "paused", "ready", "running", "waiting"]);
   });
   it("is orange for an open gate on the workspace even when another run is the chosen one", () => {
     const gated = summary({ id: "gated", gates: [gate] as never, updatedAt: new Date(NOW - 3_600_000).toISOString() });

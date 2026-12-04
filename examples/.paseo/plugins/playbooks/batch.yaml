@@ -12,6 +12,7 @@ steps:
     needs: [confirm]
     inputs: { items: "{{ steps.list.outputs.items }}" }
     fanout:
+      background: true
       playbook: batch_item
       items: "{{ inputs.items }}"
       key: "{{ item.id }}"

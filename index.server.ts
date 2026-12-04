@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { overviewSettings } from "./shared/overview-settings";
 import { indexBadges } from "./shared/workspace-badges";
 import path from "node:path";
@@ -40,12 +41,16 @@ import {
   addFanoutItemRpc,
   createSidekickFilesRpc,
   listSidekicksRpc,
+  listProjectManagersRpc,
+  openProjectManagerRpc,
   openSidekickRpc,
   restartSidekickRpc,
   saveSidekickAttachmentRpc,
+  readRichImageRpc,
   restartRunRpc,
   setRunPriorityRpc,
   resetBurnRateRpc,
+  setLimitSwitchRpc,
   setRunQuotaExemptRpc,
   recoverManagerRpc,
   retryStepRpc,
@@ -55,15 +60,17 @@ import {
 import { summarizeRun } from "./shared/types";
 import { leanRun, stepDetail } from "./shared/lean";
 import { expandHome, readEventCoreConfig, repositoryIdProblem, repositoryPathProblem, setExternalRepository, setProjectProfile } from "./server/config";
-import { hasPlaybooks, listExternalRepositories, playbookAccess, loadPlaybooks, projectProfiles } from "./server/loader";
+import { hasPlaybooks, listExternalRepositories, playbookAccess, loadPlaybooksForDisplay, projectProfilesForDisplay } from "./server/loader";
+import { invalidateDisplayCache } from "./server/display-cache";
 import { stat } from "node:fs/promises";
 import { GATE_LABEL, Runtime, STEP_LABEL, UserError } from "./server/runtime";
 import { saveAttachment } from "./server/attachments";
+import { readRichImage, richImageRoots } from "./server/rich-image";
 import { SIDEKICK_LABEL } from "./server/sidekick";
 import { createSidekickStarter, createStarter } from "./server/starter";
 import { migrateDataDir } from "./server/data-dir";
 import { defaultRunsDir, RunStore } from "./server/store";
-import { deferGateTool, externalStartTools, returnGateTool, gateTool, managerTools, resumeGateTool, runTools, sidekickStartTools, sidekickTool, stepTools, validateTool } from "./server/tools";
+import { deferGateTool, externalStartTools, returnGateTool, gateTool, getSidekickTool, managerTools, resumeGateTool, runTools, sidekickStartTools, sidekickTool, stepTools, validateTool } from "./server/tools";
 
 let safetyNet = false;
 /** One bad call (a refused result, a failed timer) must not take every run's tools down: log it and keep serving. */
@@ -113,7 +120,7 @@ export default function contribute(server: PluginServerContext) {
   // Tools: report_step_result and read-only validate_playbooks for step agents; manager tools for agents whose workspace has
   // playbooks of its own (or that already manage a run), list_playbooks and start_playbook where only external repositories have some; validate_playbooks, list_runs, cancel_run, start_after_task and
   // restart_run and recover_manager for every other agent, so a human can stop, wrap up or restart a run from any chat.
-  const tools = { manager: managerTools(runtime), common: [validateTool(runtime), ...runTools(runtime), resumeGateTool(runtime), deferGateTool(runtime), returnGateTool(runtime)], step: (managerless: boolean) => stepTools(runtime, managerless), sidekick: sidekickTool(runtime), sidekickStart: sidekickStartTools(runtime), externalStart: externalStartTools(runtime), gate: gateTool(runtime) };
+  const tools = { manager: managerTools(runtime), common: [getSidekickTool(), validateTool(runtime), ...runTools(runtime), resumeGateTool(runtime), deferGateTool(runtime), returnGateTool(runtime)], step: (managerless: boolean) => stepTools(runtime, managerless), sidekick: sidekickTool(runtime), sidekickStart: sidekickStartTools(runtime), externalStart: externalStartTools(runtime), gate: gateTool(runtime) };
   server.before("agent.session_open", async ({ request }, context) => {
     if (request.purpose === "history") return;
     // Only the store is needed here. Do not wait for reconcile: its own sends (resume a step, wake a
@@ -127,7 +134,7 @@ export default function contribute(server: PluginServerContext) {
     // The Sidekick sits on its project's root, which has playbooks: it gets the common tools and list_playbooks / start_playbook, never the rest of a manager's.
     if (request.labels[SIDEKICK_LABEL]) return { ...request, tools: [...request.tools, ...tools.common, ...tools.sidekickStart, tools.sidekick] };
     const manages = runtime.runsOfManager(request.agentId).length > 0 || request.labels["playbooks/manager"] === "true";
-    // Full manager tools where the workspace has playbooks of its own; where its only playbooks are external, just
+    // Full manager tools where the workspace has playbooks of its own or the daemon's @global library has some; where its only playbooks are external, just
     // list_playbooks and start_playbook, so registering an external repository does not load every agent with ~30 tools.
     const access = manages || runtime.hasReservation(request.workspaceId) ? "own" : await playbookAccess(request.cwd);
     const extra = access === "own" ? tools.manager : access === "external" ? tools.externalStart : [];
@@ -164,21 +171,26 @@ export default function contribute(server: PluginServerContext) {
       await runtime.onAgentArchived(agent.id, agent.parentAgentId);
     }),
   );
-  server.on("workspace.created", () => runtime.invalidateWorkspaces());
+  server.on("workspace.created", () => {
+    runtime.invalidateWorkspaces();
+    invalidateDisplayCache();
+  });
   server.on("workspace.archived", ({ workspace }, context) =>
     quietly("workspace.archived", async () => {
       await enter(context.paseo);
       runtime.invalidateWorkspaces();
+      invalidateDisplayCache();
       await runtime.onWorkspaceArchived(workspace.id);
     }),
   );
 
-  handle(listPlaybooks, async ({ workspaceId }) => {
-    const workspace = await runtime.peekWorkspace(workspaceId);
-    if (!workspace) throw new UserError("workspace not found");
-    const loaded = await loadPlaybooks(workspace.workspaceDirectory ?? workspace.projectRootPath, { projectId: workspace.projectId });
+  handle(listPlaybooks, async ({ workspaceId, project }) => {
+    // A project with no workspace is read from its root checkout (the Run Playbook form lists every project of the registry).
+    const workspace = workspaceId ? await runtime.peekWorkspace(workspaceId) : project ? await runtime.projectCheckout(project) : null;
+    if (!workspace) throw new UserError(workspaceId ? "workspace not found" : "project not found");
+    const loaded = await loadPlaybooksForDisplay(workspace.workspaceDirectory ?? workspace.projectRootPath, { projectId: workspace.projectId });
     // The profiles on offer come from the project's main checkout, the same for every workspace of the project.
-    const offered = await projectProfiles(workspace.projectRootPath, workspace.projectId);
+    const offered = await projectProfilesForDisplay(workspace.projectRootPath, workspace.projectId);
     return { ...loaded, projectId: workspace.projectId, profiles: offered.profiles, diagnostics: [...offered.diagnostics, ...loaded.diagnostics.filter((note) => !offered.diagnostics.includes(note))] };
   });
   handle(setProfileRpc, async ({ projectId, profile, active }) => ({
@@ -213,7 +225,7 @@ export default function contribute(server: PluginServerContext) {
       const workspace = await runtime.peekWorkspace(workspaceId).catch(() => null);
       if (workspace) projects.set(projectId, { projectId, label: workspace.projectDisplayName || path.basename(workspace.projectRootPath), root: workspace.projectRootPath });
     }
-    return { projects: await Promise.all([...projects.values()].map(async ({ projectId, label, root }) => ({ projectId, label, ...(await projectProfiles(root, projectId)) }))) };
+    return { projects: await Promise.all([...projects.values()].map(async ({ projectId, label, root }) => ({ projectId, label, ...(await projectProfilesForDisplay(root, projectId)) }))) };
   });
   handle(createExampleRpc, async ({ workspaceId }) => {
     const workspace = await runtime.lookupWorkspace(workspaceId);
@@ -304,6 +316,7 @@ export default function contribute(server: PluginServerContext) {
     const { erased, at } = await runtime.resetBurnRates(input, "the Burn rate limiting tab");
     return { erased, at };
   });
+  handle(setLimitSwitchRpc, async ({ projectId, kind, off }) => runtime.setLimitSwitch(projectId, kind, off, kind === "burnRate" ? "the Burn rate limiting tab" : "the Off hours tab"));
   handle(setRunQuotaExemptRpc, async ({ runId, exempt, applyToChildren }) => {
     const result = await runtime.setRunQuotaExempt(runId, exempt, applyToChildren, "the Runs view");
     return { quotaExempt: result.run.quotaExempt, inheritChildExempt: result.run.inheritChildExempt, from: result.from, changed: result.changed, cascaded: result.cascaded };
@@ -312,10 +325,13 @@ export default function contribute(server: PluginServerContext) {
     await runtime.askManagerToRetry(runId, stepId);
     return { queued: true };
   });
+  handle(listProjectManagersRpc, async () => ({ managers: await runtime.projectManagerStatuses() }));
+  handle(openProjectManagerRpc, ({ projectId }) => runtime.openProjectManager(projectId));
   handle(listSidekicksRpc, async ({ workspaces }) => ({ projects: await runtime.sidekickProjects(workspaces) }));
   handle(openSidekickRpc, ({ workspaceId }) => runtime.openSidekick(workspaceId));
   handle(restartSidekickRpc, ({ workspaceId }) => runtime.restartSidekick(workspaceId));
   handle(saveSidekickAttachmentRpc, async (input) => ({ path: await saveAttachment(input) }));
+  handle(readRichImageRpc, async ({ path: file }) => readRichImage({ path: file }, richImageRoots(await runtime.workspaceDirectories(), homedir())));
   handle(createSidekickFilesRpc, async ({ workspaceId }) => ({ files: await createSidekickStarter(await runtime.projectRootOf(workspaceId)) }));
   handle(pauseRunRpc, async ({ runId }) => ({ pausedAt: (await runtime.pauseRun(runId)).pausedAt }));
   handle(overrideQuotaRpc, async ({ provider, minutes }) => runtime.overrideQuota(provider, minutes));

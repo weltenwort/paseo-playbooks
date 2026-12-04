@@ -1,6 +1,6 @@
 # Sidekick chat column in the Playbooks screen
 
-Status: Accepted
+Status: Superseded by 2026-12-04-project-playbooks-manager-menu.md
 
 Refines `2026-11-10-sidekick.md`, which `2026-11-10-sidekick-per-project.md` supersedes: the column and the native tab stay, the Sidekick becomes one per project and the column gets a tab for each.
 

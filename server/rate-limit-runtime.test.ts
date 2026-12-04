@@ -41,7 +41,7 @@ const HOUR = 3_600_000;
 /** A weekly window with `used` points, 50 of 168 hours gone: what is allowed so far is 28.87 points at 97 usable. */
 const weekly = (used: number) => ({ id: "weekly", label: "weekly", usedPct: used, resetsAt: new Date(Date.now() + 118 * HOUR).toISOString() });
 
-async function setup(rateLimits: string, usage: { current: unknown } = { current: { providers: [] } }, options: { history?: boolean; seed?: unknown; yaml?: string } = {}) {
+async function setup(rateLimits: string, usage: { current: unknown } = { current: { providers: [] } }, options: { history?: boolean; seed?: unknown; yaml?: string; defaults?: string } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "rl-runtime-"));
   temps.push(dir);
   process.env.PASEO_HOME = dir;
@@ -54,6 +54,10 @@ async function setup(rateLimits: string, usage: { current: unknown } = { current
   await writeFile(path.join(root, "roles/implementer/role.yaml"), "title: Implementer\n");
   await writeFile(path.join(root, "roles/implementer/instructions.md"), "Do it.\n");
   await writeFile(path.join(root, "work.yaml"), options.yaml ?? PLAYBOOK);
+  if (options.defaults) {
+    await mkdir(path.join(root, "defaults"));
+    await writeFile(path.join(root, "defaults/main.yaml"), options.defaults);
+  }
   const entry = (await loadPlaybooks(path.join(dir, "repo"))).entries.find((candidate) => candidate.id === "work")!;
   expect(entry.errors).toEqual([]);
   const store = new RunStore(path.join(dir, "runs"));
@@ -250,6 +254,75 @@ describe("the hold notice to the manager (ADR 2026-11-23-warden-held-check)", ()
 describe("dynamic capacity from quota headroom", () => {
   const pacing = (extra = "") => `rate_limits: { ${extra} quota: { pacing: true, refresh_interval: 1h, max_age: 2h } }`;
   const claude = (used: number) => ({ providers: [{ providerId: "claude", status: "available", windows: [weekly(used)] }] });
+
+  describe("fallback on a pace hold", () => {
+    const defaults = `tiers:
+  worker:
+    - { provider: claude, model: m }
+    - { provider: missing, model: m }
+    - { provider: gemini, model: m }
+    - { provider: codex, model: m, thinking: high }
+`;
+    const tiered = PLAYBOOK.replaceAll("agent: { provider: claude, model: m }", "agent: { tier: worker }");
+    const report = (claudeUsed: number, codexUsed = 3) => ({
+      providers: [
+        ...claude(claudeUsed).providers,
+        { providerId: "gemini", status: "available", windows: [weekly(99)] },
+        { providerId: "codex", status: "available", windows: [weekly(codexUsed)] },
+      ],
+    });
+    const seed = {
+      "work|claude\u0000weekly": { points: 5, steps: 1 },
+      "work|codex\u0000weekly": { points: 5, steps: 1 },
+    };
+    const optIn = `pacing: { on_hold: fallback }\n${tiered}`;
+
+    it("uses the first eligible alternate and accounts for its running attempt", async () => {
+      const { runtime, store, read } = await setup(pacing(), { current: report(29) }, { defaults, yaml: optIn, seed });
+      await read();
+      expect(await runtime.startStep("m", "r0", "a", "go")).toMatchObject({ target: "codex/m", attempt: 1 });
+      const run = store.get("r0")!;
+      expect(run.rateHold).toBeNull();
+      expect(run.steps.a!.attempts[0]!.agents[0]).toMatchObject({ target: "codex/m", why: "pace_fallback" });
+      expect(run.history).toContainEqual(expect.objectContaining({ type: "provider_pace_fallback", stepId: "a", detail: expect.stringContaining("insufficient quota headroom on claude") }));
+      const { reservedQuota } = runtime as unknown as { reservedQuota: Map<string, { est: Record<string, number> }> };
+      expect(reservedQuota.get("run:r0")?.est).toEqual({ "claude\u0000weekly": 5, "codex\u0000weekly": 5 });
+      expect(reservedQuota.has("pace-start:r0/a")).toBe(false);
+    });
+
+    it.each([
+      ["default wait", tiered, 3, 29, "headroom"],
+      ["step pinned to wait", optIn.replace("name: implementer", "name: implementer, pacing: { on_hold: wait }"), 3, 29, "headroom"],
+      ["alternate lacks estimated headroom", optIn, 25, 29, "headroom"],
+      ["primary hard quota", optIn, 3, 100, "quota"],
+    ] as const)("holds when %s", async (_case, yaml, alternate, primary, kind) => {
+      const { runtime, store, read, created } = await setup(pacing(), { current: report(primary, alternate) }, { defaults, yaml, seed });
+      await read();
+      await expect(runtime.startStep("m", "r0", "a", "go")).rejects.toBeInstanceOf(RateHeldError);
+      expect(store.get("r0")!.rateHold).toMatchObject({ kind, provider: "claude" });
+      expect(created).toHaveLength(0);
+    });
+
+    it("releases an admitted run's pace hold when an alternate can start", async () => {
+      const { runtime, store, usage, read, internals } = await setup(pacing(), { current: report(10, 29) }, { defaults, yaml: optIn, seed });
+      await read();
+      expect(await runtime.startStep("m", "r0", "a", "go")).toMatchObject({ target: "claude/m" });
+      await store.mutate("r0", (run) => {
+        run.steps.a!.status = "completed";
+        run.steps.b!.status = "ready";
+        run.steps.a!.attempts[0]!.endedAt = run.steps.a!.attempts[0]!.startedAt;
+      });
+      usage.current = report(29, 29);
+      await read();
+      await expect(runtime.startStep("m", "r0", "b", "go")).rejects.toBeInstanceOf(RateHeldError);
+      expect(store.get("r0")!.rateHold?.kind).toBe("pace");
+      usage.current = report(29);
+      await read();
+      await internals.releaseHolds();
+      expect(store.get("r0")!.rateHold).toBeNull();
+      expect(await runtime.startStep("m", "r0", "b", "go")).toMatchObject({ target: "codex/m" });
+    });
+  });
 
   it("admits a whole run when the headroom covers its estimated cost, holds the next, and reserves the first's cost", async () => {
     // Ceiling 28.87, used 10: 18.87 free. A run is 2 steps x 5 = 10 points: one run fits, not two.

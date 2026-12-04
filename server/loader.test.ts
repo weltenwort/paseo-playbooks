@@ -28,6 +28,25 @@ afterEach(async () => {
 });
 
 describe("loadPlaybooks", () => {
+  it("loads playbook pacing with an explicit role step override", async () => {
+    const dir = await workspace({
+      "pacing.yaml": "pacing: { on_hold: fallback }\nsteps: [{ id: a, role: { name: implementer, pacing: { on_hold: wait } } }]\n",
+    });
+    const [entry] = (await loadPlaybooks(dir)).entries;
+    expect(entry!.errors).toEqual([]);
+    expect(entry!.playbook).toMatchObject({ paceOnHold: "fallback", steps: [{ paceOnHold: "wait" }] });
+  });
+
+  it.each([
+    "pacing: { on_hold: skip }\nsteps: [{ id: a, role: { name: implementer } }]\n",
+    "pacing: { on_hold: fallback, typo: wait }\nsteps: [{ id: a, role: { name: implementer } }]\n",
+    "steps: [{ id: a, gate: { question: OK? }, pacing: { on_hold: fallback } }]\n",
+  ])("rejects invalid or misplaced pacing options", async (yaml) => {
+    const dir = await workspace({ "pacing.yaml": yaml });
+    const [entry] = (await loadPlaybooks(dir)).entries;
+    expect(entry!.errors.join("\n")).toContain("pacing");
+  });
+
   it("loads the example PR playbook with wiring resolved", async () => {
     const result = await loadPlaybooks(EXAMPLES);
     expect(result.exists).toBe(true);
@@ -80,6 +99,28 @@ describe("loadPlaybooks", () => {
     expect(entries.find((entry) => entry.id === "own")?.playbook?.workspace.title).toBe("Ship {ticket}");
     expect(entries.find((entry) => entry.id === "plain")?.playbook?.workspace.title).toBe("Run {ticket}");
     expect(entries.find((entry) => entry.id === "bad")?.errors.join("\n")).toMatch(/workspace\.title uses "\{tickt\}" but the playbook declares no such input/);
+  });
+
+  it("reads workspace.metadata (defaults merged under the playbook's keys) and refuses a non-JSON, a non-string key or an oversized one", async () => {
+    const step = "steps:\n  - id: a\n    role: { name: investigator, prompt: go }\n";
+    const big = Array.from({ length: 21 }, (_, i) => `k${i}: 1`).join(", ");
+    const dir = await workspace({
+      "defaults/main.yaml": 'workspace: { metadata: { a: 1, b: "x" } }\n',
+      "own.yaml": `workspace: { metadata: { "k.x": { id: "s", on: true }, b: "y" } }\n${step}`,
+      "plain.yaml": step,
+      "typo.yaml": `workspace: { metadatas: { a: 1 } }\n${step}`,
+      "many.yaml": `workspace: { metadata: { ${big} } }\n${step}`,
+      "huge.yaml": `workspace: { metadata: { a: "${"x".repeat(5000)}" } }\n${step}`,
+      "list.yaml": `workspace: { metadata: [1] }\n${step}`,
+    });
+    const { entries } = await loadPlaybooks(dir);
+    const get = (id: string) => entries.find((entry) => entry.id === id)!;
+    expect(get("own").playbook?.workspace.metadata).toEqual({ a: 1, b: "y", "k.x": { id: "s", on: true } });
+    expect(get("plain").playbook?.workspace.metadata).toEqual({ a: 1, b: "x" });
+    expect(get("typo").errors.join("\n")).toMatch(/metadatas/);
+    expect(get("many").errors.join("\n")).toMatch(/at most 20 keys/);
+    expect(get("huge").errors.join("\n")).toMatch(/at most 4096 bytes/);
+    expect(get("list").errors.length).toBeGreaterThan(0);
   });
 
   it("reports when no folder exists", async () => {
@@ -816,6 +857,22 @@ steps:
       expect(result.entries.find((candidate) => candidate.id === "schema")!.errors.join("\n")).toMatch(/steps.0.role: Unrecognized key: "wake_on"/);
       expect(result.entries.find((candidate) => candidate.id === "empty")!.errors.join("\n")).toMatch(/steps.0.script.wake_on/);
       expect(errors).toMatch(/step "g": script.wake_on\[0\]: filter "olderThanMinutes" is only for subscribe_events/);
+    });
+
+    it("loads script.interpreter and refuses an empty one", async () => {
+      const files = {
+        "scripts/run.py": "print(1)\n",
+        "ok.yaml": "steps:\n  - id: a\n    script: { run: run.py, interpreter: python }\n  - id: b\n    needs: [a]\n    script: { run: run.py }\n",
+        "empty.yaml": "steps:\n  - id: a\n    script: { run: run.py, interpreter: '' }\n",
+      };
+      const dir = await workspace(files);
+      await chmod(path.join(dir, ".paseo/plugins/playbooks/scripts/run.py"), 0o755);
+      const result = await loadPlaybooks(dir);
+      const ok = result.entries.find((candidate) => candidate.id === "ok")!;
+      expect(ok.errors).toEqual([]);
+      expect(ok.playbook!.steps.find((step) => step.id === "a")!.interpreter).toBe("python");
+      expect(ok.playbook!.steps.find((step) => step.id === "b")!.interpreter).toBeUndefined();
+      expect(result.entries.find((candidate) => candidate.id === "empty")!.errors.join("\n")).toMatch(/steps.0.script.interpreter/);
     });
 
     it("refuses an unknown key or a missing required field in a block", async () => {

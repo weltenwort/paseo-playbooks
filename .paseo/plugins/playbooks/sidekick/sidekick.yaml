@@ -1,6 +1,6 @@
-# Optional: use sidekick: { tier: worker, subagents: { tier: worker } } with tiers in this repository defaults/main.yaml.
+# Optional: use project_playbooks_manager: { tier: worker, subagents: { tier: worker } } with tiers in this repository defaults/main.yaml.
 # The Sidekick of this repository (lerenn/paseo-playbooks): a coordinator that reads and delegates.
-sidekick:
+project_playbooks_manager:
   provider: claude
   # Same model as the playbook managers (defaults/main.yaml). The Sidekick reads runs and sends
   # subagents to do the work, so it does not need a larger one.

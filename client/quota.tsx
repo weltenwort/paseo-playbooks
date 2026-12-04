@@ -6,6 +6,7 @@ import { describeClosedSlots } from "../shared/closed-hours";
 import { quotaLimitationRpc } from "../shared/contracts";
 import type { QuotaLimitation } from "../shared/quota-limitation";
 import { messages } from "./i18n";
+import { LimitSwitch } from "./limit-switch";
 import { BurnRatesView } from "./burn-rates";
 import { formatWait, projectRows, unavailableProviders, type ProjectRow, type ProviderRow, type SlotRow, type Tone } from "./quota-rows";
 import { overAllowanceColor, semanticColor } from "./semantic-colors";
@@ -126,7 +127,8 @@ function ProjectRowView(props: { theme: Theme; row: ProjectRow; first: boolean; 
           <Text style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{row.label}</Text>
           <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={muted} />
         </View>
-        <Text style={{ color: row.pacing ? theme.colors.foreground : muted, ...TEXT.body }}>
+        <Text style={{ color: row.pacing && !row.disabled ? theme.colors.foreground : muted, ...TEXT.body }}>
+          {row.disabled ? <Text style={{ color: semanticColor(theme, "paused") }}>{`${t("limitSwitch.offTag")} · `}</Text> : null}
           {parts.map((part, index) => (
             <Text key={index} style={part.over ? { color: semanticColor(theme, "paused") } : undefined}>{`${index > 0 ? " · " : ""}${part.text}`}</Text>
           ))}
@@ -135,6 +137,7 @@ function ProjectRowView(props: { theme: Theme; row: ProjectRow; first: boolean; 
       </Pressable>
       {open ? (
         <View style={{ gap: SPACE.provider, paddingTop: SPACE.provider, marginTop: SPACE.block, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+          <LimitSwitch theme={theme} projectId={row.projectId} kind="burnRate" off={row.disabled} onChanged={onChanged} />
           {row.sets.map((set) => (
             <View key={set.limits.repos.join(",")} style={{ gap: SPACE.provider }}>
               {row.sets.length > 1 ? <Text style={{ color: muted, ...TEXT.small }}>{`${t("quota.repos", { repos: set.limits.repos.join(", ") })} · ${set.limits.pacing ? t("quota.pacingOnAt", { percent: set.limits.usablePercent }) : t("quota.pacingOff")}`}</Text> : null}

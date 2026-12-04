@@ -12,6 +12,10 @@ export interface BlockStats {
   failed: number;
   /** Earliest start of any attempt of its steps (ISO), for the live elapsed time; null when none started. */
   startedAt: string | null;
+  /** Ms its steps spent in dependency waits that are over, summed (ADR 2026-12-01-dependency-wait-timers); the elapsed time leaves them out. */
+  waitedMs: number;
+  /** Start of each dependency wait that is still open (ISO). */
+  waitingSince: string[];
 }
 
 export type BlockStatus = "pending" | "running" | "waiting" | "failed" | "completed";
@@ -22,6 +26,9 @@ export interface StepProgress {
   status: StepStatus;
   /** Start times of its attempts. */
   startedAt: readonly (string | undefined)[];
+  /** Ms in dependency waits that are over, and the start of the open one, if any. */
+  waitedMs?: number;
+  waitingSince?: string | null;
 }
 
 /** Steps that belong to `prefix` ("pr" owns "pr.build" and "pr.checks.lint"). */
@@ -30,7 +37,7 @@ export function inBlock(prefix: string, stepId: string): boolean {
 }
 
 export function blockStats(prefix: string, stepIds: readonly string[], progress: (id: string) => StepProgress | undefined): BlockStats {
-  const stats: BlockStats = { total: 0, done: 0, running: 0, attention: 0, failed: 0, startedAt: null };
+  const stats: BlockStats = { total: 0, done: 0, running: 0, attention: 0, failed: 0, startedAt: null, waitedMs: 0, waitingSince: [] };
   for (const id of stepIds) {
     if (!inBlock(prefix, id)) continue;
     stats.total += 1;
@@ -40,6 +47,8 @@ export function blockStats(prefix: string, stepIds: readonly string[], progress:
     if (step.status === "running") stats.running += 1;
     if (step.status === "failed") stats.failed += 1;
     if (ATTENTION.has(step.status)) stats.attention += 1;
+    stats.waitedMs += step.waitedMs ?? 0;
+    if (step.waitingSince) stats.waitingSince.push(step.waitingSince);
     for (const started of step.startedAt) {
       if (started && (stats.startedAt === null || Date.parse(started) < Date.parse(stats.startedAt))) stats.startedAt = started;
     }
@@ -135,4 +144,9 @@ export function collapseNodes(steps: readonly GraphNode[], collapsed: ReadonlySe
     }
   }
   return { nodes: [...nodes.values()].map((node) => ({ id: node.id, needs: [...node.needs] })), nodeOf, prefixes };
+}
+
+/** Ms a block has waited on dependencies up to `now`: its steps' waits that are over plus the open ones (summed; parallel waits overlap, so the elapsed time is clamped at 0). */
+export function blockWaitedMs(stats: BlockStats, now: number): number {
+  return stats.waitedMs + stats.waitingSince.reduce((sum, since) => sum + Math.max(0, now - Date.parse(since)), 0);
 }

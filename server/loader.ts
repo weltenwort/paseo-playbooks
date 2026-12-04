@@ -1,4 +1,6 @@
-import { access, constants, readdir, readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mapLimit, prefetch, readdir, readFile, stat, withReadScope } from "./fsio";
+import { displayCached, displayKey } from "./display-cache";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
@@ -25,14 +27,15 @@ import type {
   VarValue,
   When,
 } from "../shared/types";
-import { AgentSettingsSchema, type AgentTarget, DEFAULT_EXHAUSTED_FOR_MS, DEFAULT_MANAGER_COMPACT, DEFAULT_MANAGER_MODE, DEFAULT_MANAGER_NUDGE, DEFAULT_PERMISSION_POLICY, DEFAULT_WARDEN, WARDEN_ACTIONS, type WardenConfig, type WardenPrConfig, type ManagerNudge, ManagerCompactSchema, ManagerModeSchema, type ManagerMode, type Isolation, type WakeOn, VarTypeSchema, VarValueSchema } from "../shared/types";
+import { AgentSettingsSchema, type AgentTarget, DEFAULT_EXHAUSTED_FOR_MS, DEFAULT_MANAGER_COMPACT, DEFAULT_MANAGER_MODE, DEFAULT_MANAGER_NUDGE, DEFAULT_PERMISSION_POLICY, DEFAULT_WARDEN, WARDEN_ACTIONS, type WardenConfig, type WardenPrConfig, type ManagerNudge, ManagerCompactSchema, ManagerModeSchema, type ManagerMode, type Isolation, type WakeOn, ScriptWhereSchema, type ScriptWhere, VarTypeSchema, VarValueSchema } from "../shared/types";
 import { BusError, checkTypes, FilterValueSchema } from "./bus";
 import { JOB_TYPES } from "./job-events";
 import { OVERSIGHT_TYPES } from "./oversight-events";
-import { gateReleaseMsOf, noteDeprecatedKey, quotaLimitsLayerOf, readExternalRepositories, readProjectDefault, readProjectProfiles, type QuotaLimitsLayer } from "./config";
+import { gateReleaseMsOf, noteDeprecatedKey, quotaLimitsLayerOf, readExternalRepositories, readProjectDefault, readProjectGlobal, readProjectProfiles, type QuotaLimitsLayer } from "./config";
 import { homedir } from "node:os";
 import { dayNumbers, parseClock, validTimezone, type ClosedHours } from "./closed-hours";
-import { bareId, DEFAULT_REPO, qualified } from "../shared/repos";
+import { bareId, DEFAULT_REPO, GLOBAL_REPO, qualified } from "../shared/repos";
+import { pluginDataDir } from "./data-dir";
 import { MAX_SUBAGENT_ARCHIVE_AFTER_MS } from "./sidekick-archive";
 import { branchNameProblem } from "./branch-name";
 import { workspaceTitleRefs } from "../shared/workspace-name";
@@ -158,6 +161,11 @@ const RawManageSchema = z
   .strict();
 
 /** An agent step: the role and the options that only apply to its agent. */
+const RawPacingSchema = z.object({
+  /** What to do when the primary provider has insufficient pace headroom. */
+  on_hold: z.enum(["wait", "fallback"]),
+}).strict();
+
 const RawRoleStepSchema = z
   .object({
     /** A role in the folder's roles/. */
@@ -168,6 +176,7 @@ const RawRoleStepSchema = z
     /** Archive the step's agents once it completes or its flow ends, and each attempt's once the next starts. Default true. */
     archive_agents: z.boolean().optional(),
     agent: RawAgentSchema.optional(),
+    pacing: RawPacingSchema.optional(),
     /** How the step's reported outcome is applied. */
     completion: z
       .object({
@@ -242,6 +251,12 @@ const RawScriptStepSchema = z
     poll: z.string().optional(),
     /** Run a check at once when a matching bus event is emitted, instead of waiting for the next poll. Needs `poll` (the safety net). */
     wake_on: RawWakeOnSchema.optional(),
+    /** Windows only: the program that runs the script, given its path (`bash`, `python`). Default: by extension, `.sh` through Git for Windows' bash. Ignored elsewhere. */
+    interpreter: z.string().min(1).optional(),
+    /** Marks the step as a wait for other PRs or runs: while the script exits "not yet", the step is "waiting" (not running work) and the script names its blockers (ADR 2026-12-01-dependency-wait). Needs `poll`. */
+    wait: z.object({ kind: z.literal("dependency") }).strict().optional(),
+    /** Where the script and its polls run: `daemon` (default) or `workspace` (the run's execution environment, e.g. a sandbox pod). `workspace` runs only scripts of the run's worktree or workspace (ADR 2026-12-01-script-where). */
+    where: ScriptWhereSchema.optional(),
   })
   .strict();
 
@@ -274,6 +289,8 @@ const RawFanoutStepSchema = z
     max_active: z.number().int().positive().max(50).default(1),
     /** Cancel the active child runs when the parent run is canceled or fails, or the step is reset. Default true. */
     cancel_children: z.boolean().default(true),
+    /** Create background workspaces for this fan-out and its descendants. */
+    background: z.boolean().optional(),
     /** Work pool: the fan-out stays open and refills as children finish. Default: a batch (the join waits for every child, then the step ends). */
     pool: z
       .object({
@@ -374,12 +391,14 @@ const RawStepSchema = z.object({
     description: z.string().trim().min(1).max(STEP_DESCRIPTION_MAX).optional(),
     needs: z.array(z.string()).default([]),
     role: kindBlock(RawRoleStepSchema).optional(),
+    pacing: z.unknown().refine((value) => value === undefined, "step pacing belongs under role.pacing").optional(),
     gate: kindBlock(RawGateStepSchema).optional(),
     playbook: kindBlock(RawPlaybookStepSchema).optional(),
     script: kindBlock(RawScriptStepSchema).optional(),
     handoff: kindBlock(RawHandoffStepSchema).optional(),
     branch: RawBranchStepSchema.optional(),
     fanout: RawFanoutStepSchema.optional(),
+    background: z.unknown().refine((value) => value === undefined, "step background belongs under fanout.background").optional(),
     /** A singleton's stage: which waiting jobs a batch takes. */
     queue: z
       .object({
@@ -396,6 +415,8 @@ const RawStepSchema = z.object({
             poll: z.string().optional(),
             /** Events that run a check at once; a job queued at this stage always does. */
             wake_on: RawWakeOnSchema.optional(),
+            /** Where the script runs: `daemon` (default) or `workspace` (as `script.where`). */
+            where: ScriptWhereSchema.optional(),
           })
           .strict()
           .optional(),
@@ -431,6 +452,8 @@ const RawStepSchema = z.object({
     poll: z.unknown().optional(),
     /** Only on a script step (inside `script:`); read here to refuse it flat. */
     wake_on: z.unknown().optional(),
+    /** Only in a script block (`script:` or `queue.admit:`); read here to refuse it flat. */
+    where: z.unknown().optional(),
     /** Moved under `queue:`; read only to refuse it. */
     admit: z.unknown().optional(),
     /** Only on after-tasks; read here to refuse it on a step. */
@@ -451,6 +474,9 @@ const RawAfterSchema = RawStepSchema.extend({
     needs: z.unknown().optional(),
   });
 
+const MAX_WORKSPACE_METADATA_KEYS = 20;
+const MAX_WORKSPACE_METADATA_BYTES = 4096;
+
 /** What happens to the workspace a run created for itself (`start_playbook` with `newWorkspace`). */
 const RawWorkspaceSchema = z
   .object({
@@ -463,6 +489,12 @@ const RawWorkspaceSchema = z
     /** Archive the workspace of a run that completed or was canceled this long after it ended (a duration such as 6h), or `never`. Default 6h. */
     /** Title of the workspace a run creates for itself: text with `{input}` placeholders filled from the run's inputs, e.g. `Ship {ticket}`. Without it: `<playbook title>: <first input>`. */
     title: z.string().min(1).optional(),
+    /** Metadata passed to the workspace creation (`metadata` of `workspaces.create`), for plugins that read it, e.g. `kubernetes-sandbox.execution`. String keys, JSON values, static (no templates). At most 20 keys and 4 KB of JSON. */
+    metadata: z
+      .record(z.string().min(1), z.json())
+      .refine((value) => Object.keys(value).length <= MAX_WORKSPACE_METADATA_KEYS, { message: `workspace.metadata has at most ${MAX_WORKSPACE_METADATA_KEYS} keys` })
+      .refine((value) => JSON.stringify(value).length <= MAX_WORKSPACE_METADATA_BYTES, { message: `workspace.metadata is at most ${MAX_WORKSPACE_METADATA_BYTES} bytes of JSON` })
+      .optional(),
     archive_after: z.string().refine((value) => value === "never" || parseDuration(value) !== null, { message: "archive_after must be a duration such as 6h or 30m, or never" }).optional(),
   })
   .strict();
@@ -852,6 +884,18 @@ function resolveWarden(raw: RawWarden | undefined, base: WardenConfig, where: st
   return out;
 }
 
+/** A group of steps shown together: its steps are neighbours in the `steps` list, in that order. */
+const RawGroupSchema = z
+  .object({
+    /** Names the group; not a step id. */
+    id: z.string(),
+    /** Shown in place of the id. */
+    title: z.string().optional(),
+    /** Ids of main steps (a `playbook:` step counts with all its steps), in the order of the `steps` list, with none in between. */
+    steps: z.array(z.string()),
+  })
+  .strict();
+
 const RawPlaybookSchema = z.object({
     title: z.string().optional(),
     description: z.string().optional(),
@@ -902,6 +946,7 @@ const RawPlaybookSchema = z.object({
     manager_recovery: RawManagerRecoverySchema.optional(),
     /** The warden's periodic checks; see RawWardenSchema. Off unless `enabled: true`. */
     warden: RawWardenSchema.optional(),
+    pacing: RawPacingSchema.optional(),
     /** Queue priority of the playbook's runs when burn rate limiting holds work; see RawRateLimitSchema. */
     quota_limit: RawRateLimitSchema.optional(),
     /** Deprecated name of `quota_limit`. */
@@ -913,6 +958,8 @@ const RawPlaybookSchema = z.object({
     agent_rules: z.unknown().optional(),
     outcomes: z.array(z.string()).min(1).optional(),
     steps: z.array(RawStepSchema).min(1),
+    /** Presentation only: named runs of neighbouring steps the Playbooks screen can fold into one column (ADR 2026-12-02-step-groups). Scheduling, loops and `needs` ignore them. */
+    groups: z.array(RawGroupSchema).optional(),
     /** Tasks run once the main graph ends (completed or failed); they never change the run's status. */
     after: z.array(RawAfterSchema).optional(),
   });
@@ -1021,8 +1068,13 @@ async function readText(file: string): Promise<string | null> {
 }
 
 async function readYaml(file: string, rel: string): Promise<{ value: unknown } | { error: string }> {
+  return (await readYamlIfPresent(file, rel)) ?? { error: `${rel}: file not found` };
+}
+
+/** The YAML file read and parsed once: null when it does not exist. */
+async function readYamlIfPresent(file: string, rel: string): Promise<{ value: unknown } | { error: string } | null> {
   const text = await readText(file);
-  if (text === null) return { error: `${rel}: file not found` };
+  if (text === null) return null;
   try {
     return { value: parseYaml(text) ?? {} };
   } catch (error) {
@@ -1132,8 +1184,8 @@ async function loadManagerText(root: string, relDir: string): Promise<{ text: st
 async function loadDefaults(root: string, relDir: string): Promise<{ defaults: RawDefaults; errors: string[] }> {
   const file = path.join(root, "defaults", "main.yaml");
   const rel = `${relDir}/defaults/main.yaml`;
-  if ((await readText(file)) === null) return { defaults: {}, errors: [] };
-  const raw = await readYaml(file, rel);
+  const raw = await readYamlIfPresent(file, rel);
+  if (raw === null) return { defaults: {}, errors: [] };
   if ("error" in raw) return { defaults: {}, errors: [raw.error] };
   const parsed = RawDefaultsSchema.safeParse(raw.value);
   if (!parsed.success) return { defaults: {}, errors: formatZodError(rel, parsed.error) };
@@ -1284,50 +1336,54 @@ export interface LoadResult {
 export type { ProfileInfo };
 
 /** The `sidekick/sidekick.yaml` block: all optional. `watch` lists the event types the Sidekick is told about. */
-const RawSidekickSchema = z
+const ProjectManagerBlock = z
   .object({
-    sidekick: z
+    /** A tier of the profile's `defaults/main.yaml` (its fallback chain included); provider/model/mode/thinking here override a single-entry tier. */
+    tier: z.string().min(1).optional(),
+    provider: z.string().optional(),
+    model: z.string().optional(),
+    mode: z.string().optional(),
+    thinking: z.string().optional(),
+    /** Event types (or globs such as `gate.*`) it is subscribed to, for this project's runs. */
+    watch: z.array(z.string().min(1)).min(1).optional(),
+    /** Provider and model of the subagents the Sidekick creates (default: claude / claude-sonnet-5-5). */
+    subagents: z
       .object({
-        /** A tier of the profile's `defaults/main.yaml` (its fallback chain included); provider/model/mode/thinking here override a single-entry tier. */
+        /** A tier of the profile's `defaults/main.yaml`; the subagents start on its first available target and move down its chain. */
         tier: z.string().min(1).optional(),
-        provider: z.string().optional(),
-        model: z.string().optional(),
-        mode: z.string().optional(),
-        thinking: z.string().optional(),
-        /** Event types (or globs such as `gate.*`) it is subscribed to, for this project's runs. */
-        watch: z.array(z.string().min(1)).min(1).optional(),
-        /** Provider and model of the subagents the Sidekick creates (default: claude / claude-sonnet-5-5). */
-        subagents: z
-          .object({
-            /** A tier of the profile's `defaults/main.yaml`; the subagents start on its first available target and move down its chain. */
-            tier: z.string().min(1).optional(),
-            provider: z.string().min(1).optional(),
-            model: z.string().min(1).optional(),
-            mode: z.unknown().optional(),
-            /** Archive the hidden workspace of a subagent (and the subagent) once it finished and the Sidekick was told (default true). */
-            archive_workspace: z.boolean().optional(),
-            /** Grace period before that archive, such as 10m (default 10m, at most 24h): the Sidekick can still read the report. */
-            archive_after: z.string().optional(),
-          })
-          .strict()
-          .optional(),
-        /** `compact_above_tokens` (default 300000; `restart_above_tokens` is its older name) compacts the agent; `hard_limit_tokens` (default 1.5x that) replaces it by a new one when compaction fails or leaves it above. */
-        session: z.object({ restart_above_tokens: z.number().int().positive().optional(), compact_above_tokens: z.number().int().positive().optional(), hard_limit_tokens: z.number().int().positive().optional() }).strict().optional(),
-        /** Rules for the runs the Sidekick starts. Enforced by its prompt only. */
-        runs: z
-          .object({
-            /** At most this many runs of the project active at once (default: unlimited). */
-            max_concurrent: z.number().int().positive().optional(),
-            /** Ask the human before launching more than one run in a batch (default false). */
-            confirm_bulk: z.boolean().optional(),
-          })
-          .strict()
-          .optional(),
+        provider: z.string().min(1).optional(),
+        model: z.string().min(1).optional(),
+        mode: z.unknown().optional(),
+        /** Archive the hidden workspace of a subagent (and the subagent) once it finished and the Sidekick was told (default true). */
+        archive_workspace: z.boolean().optional(),
+        /** Grace period before that archive, such as 10m (default 10m, at most 24h): the Sidekick can still read the report. */
+        archive_after: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    /** `compact_above_tokens` (default 300000; `restart_above_tokens` is its older name) compacts the agent; `hard_limit_tokens` (default 1.5x that) replaces it by a new one when compaction fails or leaves it above. */
+    session: z.object({ restart_above_tokens: z.number().int().positive().optional(), compact_above_tokens: z.number().int().positive().optional(), hard_limit_tokens: z.number().int().positive().optional() }).strict().optional(),
+    /** Rules for the runs the Sidekick starts. Enforced by its prompt only. */
+    runs: z
+      .object({
+        /** At most this many runs of the project active at once (default: unlimited). */
+        max_concurrent: z.number().int().positive().optional(),
+        /** Ask the human before launching more than one run in a batch (default false). */
+        confirm_bulk: z.boolean().optional(),
       })
       .strict()
       .optional(),
   })
-  .strict();
+  .strict()
+  .optional();
+
+const RawSidekickSchema = z
+  .object({ project_playbooks_manager: ProjectManagerBlock, sidekick: ProjectManagerBlock })
+  .strict()
+  .refine(({ project_playbooks_manager, sidekick }) => !project_playbooks_manager || !sidekick, {
+    message: "use only project_playbooks_manager or its legacy alias sidekick",
+    path: ["project_playbooks_manager"],
+  });
 
 /** Event types a Sidekick watches when `sidekick.watch` is not set. */
 export const DEFAULT_SIDEKICK_WATCH = ["gate.escalated", "gate.returned", "run.failed", "run.manager_lost", "step.waiting_manager_stuck", "manager.question_pending", "run.held", "run.released"];
@@ -1410,21 +1466,35 @@ export interface SidekickLoadOptions {
  * repository (user config order) that has one. The profile that holds
  * it supplies its tiers, `agent_rules` and `providers`. A directory, so it never takes the id of a playbook.
  */
-export async function loadSidekick(workspaceDir: string, options: SidekickLoadOptions = {}): Promise<SidekickLoad> {
+export function loadSidekick(workspaceDir: string, options: SidekickLoadOptions = {}): Promise<SidekickLoad> {
+  return withReadScope(() => loadSidekickIn(workspaceDir, options));
+}
+
+/**
+ * `loadSidekick` for a screen (the Sidekick listing): the result of the last few seconds is reused (see display-cache.ts).
+ * What starts or restarts a Sidekick reads with `loadSidekick`.
+ */
+export function loadSidekickForDisplay(workspaceDir: string, options: SidekickLoadOptions = {}): Promise<SidekickLoad> {
+  return displayCached(displayKey("sidekick", workspaceDir, options.projectId, options.activeProfiles), () => loadSidekick(workspaceDir, options));
+}
+
+async function loadSidekickIn(workspaceDir: string, options: SidekickLoadOptions): Promise<SidekickLoad> {
   const profilesRel = `${PLAYBOOKS_DIRS[0]}/${PROFILES_DIR}`;
-  const requested = options.activeProfiles ?? (options.projectId ? await readProjectProfiles(options.projectId) : []);
-  const external = (await scanExternal()).found;
+  const [requested, scan, legacyFound, externalScan] = await Promise.all([
+    options.activeProfiles ?? (options.projectId ? readProjectProfiles(options.projectId) : []),
+    scanProfiles(workspaceDir),
+    Promise.all(PLAYBOOKS_DIRS.map(async (relDir) => ((await listFolder(path.join(workspaceDir, relDir, "sidekick"))) !== null ? relDir : null))),
+    scanExternal(),
+  ]);
+  const external = externalScan.found;
   const externalIds = new Set(external.map((repo) => repo.id));
-  const inProfiles: string[] = [];
-  for (const { name, root } of (await scanProfiles(workspaceDir)).found) {
-    // A profile named like an external repository is not loaded at all (clashNote): its Sidekick neither.
-    if (externalIds.has(name)) continue;
-    if (requested.includes(name) && (await listFolder(path.join(root, "sidekick"))) !== null) inProfiles.push(name);
-  }
-  const legacy: string[] = [];
-  for (const relDir of PLAYBOOKS_DIRS) if ((await listFolder(path.join(workspaceDir, relDir, "sidekick"))) !== null) legacy.push(relDir);
-  const inExternal: ExternalFound[] = [];
-  for (const repo of external) if (repo.files !== null && (await listFolder(path.join(repo.root, "sidekick"))) !== null) inExternal.push(repo);
+  // A profile named like an external repository is not loaded at all (clashNote): its Sidekick neither.
+  const candidates = scan.found.filter(({ name }) => requested.includes(name) && !externalIds.has(name));
+  const withSidekick = await mapLimit(candidates, async ({ name, root }) => ((await listFolder(path.join(root, "sidekick"))) !== null ? name : null));
+  const inProfiles = withSidekick.filter((name) => name !== null);
+  const legacy = legacyFound.filter((relDir) => relDir !== null);
+  const externalWithSidekick = await mapLimit(external, async (repo) => (repo.files !== null && (await listFolder(path.join(repo.root, "sidekick"))) !== null ? repo : null));
+  const inExternal = externalWithSidekick.filter((repo): repo is ExternalFound => repo !== null);
   const notes: string[] = [];
   const externalIgnored = (winner: string) => {
     if (inExternal.length > 0) notes.push(`the sidekick/ folder of the external ${inExternal.length === 1 ? "repository" : "repositories"} ${inExternal.map((repo) => `\`${repo.id}\``).join(", ")} is ignored: ${winner} comes first`);
@@ -1458,27 +1528,29 @@ async function readSidekickDir(repoRel: string, repoRoot: string, profile: strin
     const errors: string[] = [];
     const warnings: string[] = [...notes];
     let config: SidekickConfig = { watch: DEFAULT_SIDEKICK_WATCH };
-    if ((await readText(path.join(dir, "sidekick.yaml"))) !== null) {
-      const raw = await readYaml(path.join(dir, "sidekick.yaml"), `${rel}/sidekick.yaml`);
+    const [rawSidekick, instructionsText] = await Promise.all([readYamlIfPresent(path.join(dir, "sidekick.yaml"), `${rel}/sidekick.yaml`), readText(path.join(dir, "instructions.md"))]);
+    if (rawSidekick !== null) {
+      const raw = rawSidekick;
       if ("error" in raw) errors.push(raw.error);
       else {
         const parsed = RawSidekickSchema.safeParse(raw.value);
         if (!parsed.success) errors.push(...formatZodError(`${rel}/sidekick.yaml`, parsed.error));
         else {
-          const { watch, session, runs, subagents: rawSubagents, tier: ownTier, ...settings } = parsed.data.sidekick ?? {};
+          const key = parsed.data.sidekick ? "sidekick" : "project_playbooks_manager";
+          const { watch, session, runs, subagents: rawSubagents, tier: ownTier, ...settings } = parsed.data[key] ?? {};
           const usesTier = ownTier !== undefined || rawSubagents?.tier !== undefined;
           // The defaults of the repository that holds the Sidekick: a profile's always (rules, providers), the playbooks folder's only for its tiers.
           const loadedDefaults = profile !== null || usesTier ? await loadDefaults(repoRoot, relDir) : null;
           if (loadedDefaults && (profile !== null || usesTier)) errors.push(...loadedDefaults.errors);
           const tiers = loadedDefaults?.defaults.tiers ?? {};
           const fail = (message: string) => errors.push(`${rel}/sidekick.yaml: ${message}`);
-          const own = resolveAgent({ ...(ownTier !== undefined ? { tier: ownTier } : {}), ...settings }, tiers, "sidekick", fail) ?? {};
+          const own = resolveAgent({ ...(ownTier !== undefined ? { tier: ownTier } : {}), ...settings }, tiers, key, fail) ?? {};
           const { fallback: ownFallback, ...ownFields } = own;
           let subagents: SidekickSubagents | undefined;
           if (rawSubagents) {
             const { mode, archive_workspace, archive_after, tier: subTier, provider: subProvider, model: subModel, ...restSub } = rawSubagents;
             void restSub;
-            const resolved = resolveAgent({ ...(subTier !== undefined ? { tier: subTier } : {}), ...(subProvider !== undefined ? { provider: subProvider } : {}), ...(subModel !== undefined ? { model: subModel } : {}), ...(typeof mode === "string" && MODE_ID.test(mode) ? { mode } : {}) }, tiers, "sidekick.subagents", fail) ?? {};
+            const resolved = resolveAgent({ ...(subTier !== undefined ? { tier: subTier } : {}), ...(subProvider !== undefined ? { provider: subProvider } : {}), ...(subModel !== undefined ? { model: subModel } : {}), ...(typeof mode === "string" && MODE_ID.test(mode) ? { mode } : {}) }, tiers, `${key}.subagents`, fail) ?? {};
             const { fallback: subFallback, mode: tierMode, ...subFields } = resolved;
             subagents = { ...subFields };
             if (subTier !== undefined) subagents.tier = subTier;
@@ -1487,12 +1559,12 @@ async function readSidekickDir(repoRel: string, repoRoot: string, profile: strin
             if (archive_workspace !== undefined) subagents.archiveWorkspace = archive_workspace;
             if (archive_after !== undefined) {
               const ms = parseDuration(archive_after);
-              if (ms === null || ms > MAX_SUBAGENT_ARCHIVE_AFTER_MS) errors.push(`${rel}/sidekick.yaml: sidekick.subagents.archive_after must be a duration such as 30s, 10m or 2h, at most 24h (got "${archive_after}")`);
+              if (ms === null || ms > MAX_SUBAGENT_ARCHIVE_AFTER_MS) errors.push(`${rel}/sidekick.yaml: ${key}.subagents.archive_after must be a duration such as 30s, 10m or 2h, at most 24h (got "${archive_after}")`);
               else subagents.archiveAfterMs = ms;
             }
             if (mode !== undefined) {
               if (typeof mode === "string" && MODE_ID.test(mode)) subagents.mode = mode;
-              else warnings.push(`${rel}/sidekick.yaml: sidekick.subagents.mode must be a mode id such as default, acceptEdits, plan, auto or bypassPermissions; ignored`);
+              else warnings.push(`${rel}/sidekick.yaml: ${key}.subagents.mode must be a mode id such as default, acceptEdits, plan, auto or bypassPermissions; ignored`);
             }
           }
           const providers = loadedDefaults?.defaults.providers;
@@ -1534,10 +1606,9 @@ async function readSidekickDir(repoRel: string, repoRoot: string, profile: strin
       };
     }
     let instructions: string | null = null;
-    const text = await readText(path.join(dir, "instructions.md"));
-    if (text !== null) {
-      if (text.trim() === "") errors.push(`${rel}/instructions.md: empty`);
-      else instructions = text.trim();
+    if (instructionsText !== null) {
+      if (instructionsText.trim() === "") errors.push(`${rel}/instructions.md: empty`);
+      else instructions = instructionsText.trim();
     }
     return { configured: true, dir: rel, profile, config: errors.length > 0 ? null : config, instructions, errors, warnings };
   }
@@ -1605,24 +1676,38 @@ async function settingsFiles(workspaceDir: string): Promise<Array<{ file: string
   return files;
 }
 
-/**
- * Which playbook tools an agent working in `dir` gets (ADR 2026-11-26-external-playbook-repositories): `own` (the
- * workspace has playbooks of its own: the full manager tools), `external` (only external repositories have some:
- * list_playbooks and start_playbook), or `none`.
- */
-export async function playbookAccess(dir: string): Promise<"own" | "external" | "none"> {
-  if (await hasOwnPlaybooks(dir)) return "own";
-  return (await hasPlaybooks(dir)) ? "external" : "none";
+function globalPlaybooksDir(): string {
+  return path.resolve(pluginDataDir(), "playbooks");
 }
 
-/** True when the workspace's own folders (playbooks folders or profiles) have a playbook file, or an external repository has one. */
-export async function hasPlaybooks(workspaceDir: string): Promise<boolean> {
+/** Whether the daemon's `@global` library holds a playbook file (whatever a project's `global` switch says). */
+async function globalHasPlaybooks(): Promise<boolean> {
+  const globalFiles = await listFolder(globalPlaybooksDir());
+  return globalFiles?.some((file) => /\.ya?ml$/.test(file)) ?? false;
+}
+
+/**
+ * Which playbook tools an agent working in `dir` gets (ADR 2026-11-26-external-playbook-repositories): `own` (the
+ * workspace has playbooks of its own, or the daemon's `@global` library has some: the full manager tools, as ADR
+ * 2026-11-28-daemon-global-playbooks says), `external` (only external repositories have some: list_playbooks and
+ * start_playbook), or `none`.
+ */
+export async function playbookAccess(dir: string): Promise<"own" | "external" | "none"> {
+  if ((await hasOwnPlaybooks(dir)) || (await globalHasPlaybooks())) return "own";
+  return (await hasPlaybooks(dir, { includeGlobal: false })) ? "external" : "none";
+}
+
+/**
+ * Whether the workspace has playbooks to show: its own folders (playbooks folders or profiles), an external repository's
+ * (active in every workspace), or (unless `includeGlobal` is false) the daemon's `@global` library.
+ */
+export async function hasPlaybooks(workspaceDir: string, options: { includeGlobal?: boolean } = {}): Promise<boolean> {
   if (await hasOwnPlaybooks(workspaceDir)) return true;
-  // External repositories are active in every workspace.
+  if (options.includeGlobal !== false && (await globalHasPlaybooks())) return true;
   return (await scanExternal()).found.some((repo) => repo.files?.some((file) => /\.ya?ml$/.test(file)));
 }
 
-/** True when the workspace's own folders (playbooks folders or profiles) have a playbook file; external repositories do not count. */
+/** True when the workspace's own folders (playbooks folders or profiles) have a playbook file; external repositories and the `@global` library do not count. */
 export async function hasOwnPlaybooks(workspaceDir: string): Promise<boolean> {
   for (const relDir of PLAYBOOKS_DIRS) {
     try {
@@ -1646,8 +1731,7 @@ export async function hasOwnPlaybooks(workspaceDir: string): Promise<boolean> {
 
 async function listFolder(root: string): Promise<string[] | null> {
   try {
-    if (!(await stat(root)).isDirectory()) return null;
-    return await readdir(root);
+    return await readdir(root); // a missing path or a file is null too: one call, not stat + readdir
   } catch {
     return null;
   }
@@ -1661,10 +1745,33 @@ function clashNote(name: string): string {
   return `${PLAYBOOKS_DIRS[0]}/${PROFILES_DIR}/${name}: ignored, an external repository of the user config is also named \`${name}\` (rename one of them)`;
 }
 
+/**
+ * Starts the reads a load of this repository will make, in parallel and at most FS_CONCURRENCY at a time, so that the
+ * sequential parsing below finds them done: the defaults, every playbook file, every role (role.yaml and instructions.md) and the
+ * check (stat, access) of every script. Only warms the read scope; what the load reports is unchanged.
+ */
+async function warmRepo(root: string, files: string[]): Promise<void> {
+  const [roles, scripts] = await Promise.all([
+    listFolder(path.join(root, "roles")),
+    listFolder(path.join(root, "scripts")),
+    prefetch([path.join(root, "defaults", "main.yaml"), path.join(root, "defaults", "manager.md"), ...files.map((name) => path.join(root, name))], (file) => readFile(file, "utf8")),
+  ]);
+  const roleFiles = (roles ?? []).flatMap((id) => [path.join(root, "roles", id, "role.yaml"), path.join(root, "roles", id, "instructions.md")]);
+  await Promise.all([
+    prefetch(roleFiles, (file) => readFile(file, "utf8")),
+    prefetch(scripts ?? [], async (name) => {
+      const file = path.join(root, "scripts", name);
+      await stat(file);
+      await access(file, constants.X_OK);
+    }),
+  ]);
+}
+
 /** Loads one repository folder (the playbooks folder itself, or a profile): its entries, using its own roles/, defaults/ and scripts/. */
 async function loadRepo(repo: string, root: string, relDir: string, names: string[], external = false): Promise<PlaybookEntry[]> {
   const entries: PlaybookEntry[] = [];
   const files = names.filter((name) => /\.ya?ml$/.test(name)).sort();
+  await warmRepo(root, files);
   const { defaults, errors: mainErrors } = await loadDefaults(root, relDir);
   const { text: managerText, errors: managerErrors } = await loadManagerText(root, relDir);
   const defaultsErrors = [...mainErrors, ...managerErrors];
@@ -1685,14 +1792,22 @@ async function loadRepo(repo: string, root: string, relDir: string, names: strin
     ids: new Set(files.map((name) => name.replace(/\.ya?ml$/, ""))),
     load: (id, stack) => {
       if (!loads.has(id)) {
-        const name = files.find((candidate) => candidate.replace(/\.ya?ml$/, "") === id)!;
-        loads.set(id, loadPlaybook(folder, name, `${relDir}/${name}`, id, stack));
+        const names = files.filter((candidate) => candidate.replace(/\.ya?ml$/, "") === id);
+        const name = names[0]!;
+        const file = `${relDir}/${name}`;
+        if (names.length > 1) {
+          loads.set(id, Promise.resolve({ entry: {
+            id: qualifyId(repo, id), repo, file, title: id, hidden: false, playbook: null,
+            errors: [`${relDir}: playbook id "${id}" is defined in ${names.join(", ")}; rename one`],
+          } }));
+        } else {
+          loads.set(id, loadPlaybook(folder, name, file, id, stack));
+        }
       }
       return loads.get(id)!;
     },
   };
-  for (const name of files) {
-    const id = name.replace(/\.ya?ml$/, "");
+  for (const id of folder.ids) {
     const { entry } = await folder.load(id, []);
     if (defaultsErrors.length > 0) {
       entry.errors.unshift(...defaultsErrors);
@@ -1785,10 +1900,11 @@ async function scanProfiles(dir: string): Promise<{ found: Array<{ name: string;
   const found: Array<{ name: string; root: string; files: string[] }> = [];
   const diagnostics: string[] = [];
   const profilesRel = `${PLAYBOOKS_DIRS[0]}/${PROFILES_DIR}`;
-  for (const name of ((await listFolder(path.join(dir, profilesRel))) ?? []).sort()) {
-    if (name.startsWith(".")) continue;
+  const names = ((await listFolder(path.join(dir, profilesRel))) ?? []).sort().filter((name) => !name.startsWith("."));
+  const listed = await mapLimit(names, (name) => listFolder(path.join(dir, profilesRel, name)));
+  for (const [index, name] of names.entries()) {
     const root = path.join(dir, profilesRel, name);
-    const files = await listFolder(root);
+    const files = listed[index]!;
     if (files === null) continue; // a stray file, not a profile
     if (name === DEFAULT_REPO || !ID.test(name)) {
       diagnostics.push(`${profilesRel}/${name}: not a profile (${name === DEFAULT_REPO ? "`default` is the main repository" : "profile folder names use lowercase letters, digits, - and _"}); ignored`);
@@ -1803,14 +1919,31 @@ async function scanProfiles(dir: string): Promise<{ found: Array<{ name: string;
  * The repositories a project offers, read from its main checkout (`root`), with the project's setting applied:
  * `default` first (its playbook files, active unless the project turned it off), then each profile.
  */
-export async function projectProfiles(root: string, projectId: string): Promise<{ profiles: ProfileInfo[]; diagnostics: string[] }> {
-  const active = await readProjectProfiles(projectId);
-  const { found, diagnostics } = await scanProfiles(root);
-  const external = await scanExternal();
+export function projectProfiles(root: string, projectId: string): Promise<{ profiles: ProfileInfo[]; diagnostics: string[] }> {
+  return withReadScope(() => projectProfilesIn(root, projectId));
+}
+
+/** `projectProfiles` for a screen: reused for a few seconds (see display-cache.ts). */
+export function projectProfilesForDisplay(root: string, projectId: string): Promise<{ profiles: ProfileInfo[]; diagnostics: string[] }> {
+  return displayCached(displayKey("profiles", root, projectId), () => projectProfiles(root, projectId));
+}
+
+async function projectProfilesIn(root: string, projectId: string): Promise<{ profiles: ProfileInfo[]; diagnostics: string[] }> {
+  const [active, scan, defaultFolders, globalFolder, defaultOn, globalOn, external] = await Promise.all([
+    readProjectProfiles(projectId),
+    scanProfiles(root),
+    Promise.all(PLAYBOOKS_DIRS.map((relDir) => listFolder(path.join(root, relDir)))),
+    listFolder(globalPlaybooksDir()),
+    readProjectDefault(projectId),
+    readProjectGlobal(projectId),
+    scanExternal(),
+  ]);
+  const { found, diagnostics } = scan;
   const externalIds = new Set(external.found.map((repo) => repo.id));
-  let defaultPlaybooks = 0;
-  for (const relDir of PLAYBOOKS_DIRS) defaultPlaybooks += ((await listFolder(path.join(root, relDir))) ?? []).filter((file) => /\.ya?ml$/.test(file)).length;
-  const profiles: ProfileInfo[] = [{ id: DEFAULT_REPO, active: await readProjectDefault(projectId), playbooks: defaultPlaybooks, errors: [], source: "workspace" }];
+  const defaultPlaybooks = defaultFolders.reduce((sum, files) => sum + (files ?? []).filter((file) => /\.ya?ml$/.test(file)).length, 0);
+  const globalFiles = (globalFolder ?? []).filter((file) => /\.ya?ml$/.test(file));
+  const profiles: ProfileInfo[] = [{ id: DEFAULT_REPO, active: defaultOn, playbooks: defaultPlaybooks, errors: [], source: "workspace" }];
+  if (globalFiles.length > 0) profiles.push({ id: GLOBAL_REPO, active: globalOn, playbooks: globalFiles.length, errors: [], source: "global" });
   for (const { name, files } of found) {
     if (externalIds.has(name)) {
       diagnostics.push(clashNote(name));
@@ -1823,6 +1956,8 @@ export async function projectProfiles(root: string, projectId: string): Promise<
 }
 
 export interface LoadOptions {
+  /** Whether to load the daemon's `@global` library; overrides the project's setting (on unless the project turned it off, and on without a project). A git ref export contains only definitions from the project checkout and passes false. */
+  includeGlobal?: boolean;
   /** Profiles to activate; overrides the project's setting. */
   activeProfiles?: string[];
   /** The project whose profile setting (`profiles.projects.<project>.active` of the user config) applies. Without it, and without `activeProfiles`, no profile is active. */
@@ -1838,7 +1973,19 @@ export interface LoadOptions {
  * A playbook of a profile goes by `<profile>:<id>`; the same bare id in two repositories is allowed (and reported),
  * the same id in both default folders is an error.
  */
-export async function loadPlaybooks(workspaceDir: string, options: LoadOptions = {}): Promise<LoadResult> {
+export function loadPlaybooks(workspaceDir: string, options: LoadOptions = {}): Promise<LoadResult> {
+  return withReadScope(() => loadPlaybooksIn(workspaceDir, options));
+}
+
+/**
+ * `loadPlaybooks` for a screen (the panel's list, the overview): the result of the last few seconds is reused (see display-cache.ts).
+ * Whatever reads a definition to run it (a run start, validate_playbooks, a restart, an admission check) uses `loadPlaybooks`.
+ */
+export function loadPlaybooksForDisplay(workspaceDir: string, options: LoadOptions = {}): Promise<LoadResult> {
+  return displayCached(displayKey("playbooks", workspaceDir, options.projectId, options.activeProfiles, options.includeGlobal, options.defaultActive), () => loadPlaybooks(workspaceDir, options));
+}
+
+async function loadPlaybooksIn(workspaceDir: string, options: LoadOptions): Promise<LoadResult> {
   const roots: string[] = [];
   const entries: PlaybookEntry[] = [];
   const diagnostics: string[] = [];
@@ -1886,6 +2033,15 @@ export async function loadPlaybooks(workspaceDir: string, options: LoadOptions =
       diagnostics.push(`${profilesRel}/${name}: could not load: ${info.errors[0]}`);
     }
   }
+  const globalActive = options.includeGlobal ?? (options.projectId ? await readProjectGlobal(options.projectId) : true);
+  if (globalActive) {
+    const root = globalPlaybooksDir();
+    const files = await listFolder(root);
+    if (files?.some((file) => /\.ya?ml$/.test(file))) {
+      roots.push(root);
+      entries.push(...await loadRepo(GLOBAL_REPO, root, root, files));
+    }
+  }
   // External repositories (user config): always active, in every project, whatever the workspace.
   diagnostics.push(...external.diagnostics);
   for (const repo of external.found) {
@@ -1901,7 +2057,10 @@ export async function loadPlaybooks(workspaceDir: string, options: LoadOptions =
   }
   // Same bare id in several repositories: both stay (qualified), but a bare reference to it is ambiguous.
   const byBare = new Map<string, PlaybookEntry[]>();
-  for (const entry of entries) byBare.set(bareId(entry.id), [...(byBare.get(bareId(entry.id)) ?? []), entry]);
+  for (const entry of entries) {
+    if (entry.repo === GLOBAL_REPO) continue;
+    byBare.set(bareId(entry.id), [...(byBare.get(bareId(entry.id)) ?? []), entry]);
+  }
   for (const [id, group] of byBare) {
     const repos = new Set(group.map((entry) => entry.repo));
     if (repos.size > 1) diagnostics.push(`playbook id "${id}" exists in ${[...repos].map((repo) => `\`${repo}\``).join(" and ")}: refer to it as ${group.map((entry) => `\`${qualified(entry)}\``).join(" or ")} (a bare "${id}" is ambiguous)`);
@@ -1920,6 +2079,17 @@ async function checkScript(root: string, name: string): Promise<{ name: string }
   if (!info?.isFile()) return { error: `scripts/${name} not found` };
   if (!(await access(file, constants.X_OK).then(() => true, () => false))) return { error: `scripts/${name} is not executable (chmod +x it)` };
   return { name };
+}
+
+/**
+ * `where: workspace` runs only scripts that live in the run's worktree or workspace (ADR 2026-12-01-script-where): the
+ * daemon's own copies (a refreshed run-scripts dir, a global playbooks folder at an absolute path, an external repository's
+ * folder) are not in the sandbox.
+ */
+function workspaceScriptRefusal(folder: Pick<Folder, "relDir" | "external">): string | null {
+  if (folder.external) return "`workspace` needs a script of the project's own playbooks folder; this one is in an external repository on the daemon (use `daemon`)";
+  if (path.isAbsolute(folder.relDir)) return "`workspace` needs a script of the project's own playbooks folder; this one is a global playbook folder on the daemon (use `daemon`)";
+  return null;
 }
 
 /** One playbook folder: its files, defaults, roles, and a cached loader for sub-playbooks. */
@@ -2408,6 +2578,7 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
           ...(fan.workspace_name !== undefined ? { workspaceName: fan.workspace_name } : {}),
           maxActive: fan.max_active,
           cancelChildren: fan.cancel_children,
+          ...(fan.background === true ? { background: true } : {}),
           ...(pool ? { pool } : {}),
         },
         ...((timeoutMs ?? (pool && timeoutTemplate === undefined ? POOL_DEFAULT_TIMEOUT_MS : undefined)) !== undefined ? { timeoutMs: timeoutMs ?? POOL_DEFAULT_TIMEOUT_MS } : {}),
@@ -2427,12 +2598,26 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
     let script: string | undefined;
     let pollMs: number | undefined;
     let wakeOn: WakeOn | undefined;
+    let interpreter: string | undefined;
+    let dependencyWait = false;
+    let scriptWhere: ScriptWhere | undefined;
     if (rawStep.wake_on !== undefined) err(`${where}: \`wake_on\` only applies to a script step (under \`script:\`)`);
+    if (rawStep.where !== undefined) err(`${where}: \`where\` only applies in a script block: write \`script: { run: x.sh, where: workspace }\` (or \`queue: { admit: { script: x.sh, poll: 10m, where: workspace } }\`)`);
     if (rawStep.admit !== undefined) err(`${where}: \`admit\` goes under \`queue:\` on a stage of a singleton: write \`queue: { admit: { script: x.sh, poll: 10m } }\``);
     if (scriptStep) {
       const checked = await checkScript(root, scriptStep.run);
       if ("error" in checked) err(`${where}: script.run: ${checked.error}`);
       else script = scriptPath(folder, checked.name);
+      interpreter = scriptStep.interpreter;
+      if (scriptStep.where === "workspace") {
+        const refusal = workspaceScriptRefusal(folder);
+        if (refusal) err(`${where}: script.where: ${refusal}`);
+      }
+      if (scriptStep.where) scriptWhere = scriptStep.where;
+      if (scriptStep.wait) {
+        dependencyWait = true;
+        if (scriptStep.poll === undefined) err(`${where}: script.wait needs \`poll\`: a dependency wait is a script that says "not yet" (exit 75) until its blockers are done (write \`script: { run: ${scriptStep.run}, poll: 1m, wait: { kind: dependency } }\`)`);
+      }
       if (scriptStep.poll !== undefined) {
         pollMs = parseDuration(scriptStep.poll) ?? undefined;
         if (pollMs === undefined) err(`${where}: script.poll: expected a duration such as 30s or 1m`);
@@ -2592,14 +2777,20 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
     if (rawStep.title !== undefined) step.title = rawStep.title;
     if (rawStep.description !== undefined) step.description = rawStep.description;
     if (rawStep.short_title !== undefined) step.shortTitle = rawStep.short_title;
-    if (roleStep) step.role = roleStep.name;
+    if (roleStep) {
+      step.role = roleStep.name;
+      if (roleStep.pacing) step.paceOnHold = roleStep.pacing.on_hold;
+    }
     if (autoOutcomes) step.autoComplete = [...new Set(autoOutcomes)];
     if (gateStep) step.gate = gateStep.question;
     const gateDecider = gateStep ? parseDecider(`${where}: gate.decider`, gateStep.decider) : undefined;
     if (gateDecider) step.decider = gateDecider;
     if (script !== undefined) step.script = script;
     if (pollMs !== undefined) step.pollMs = pollMs;
+    if (scriptWhere) step.where = scriptWhere;
+    if (interpreter !== undefined) step.interpreter = interpreter;
     if (wakeOn && wakeOn.length > 0) step.wakeOn = wakeOn;
+    if (dependencyWait) step.dependencyWait = true;
     if (rawStep.settle !== undefined && !isGate && !task) {
       const effects = rawStep.settle.effects ?? {};
       for (const [outcome, effect] of Object.entries(effects)) {
@@ -2692,6 +2883,8 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
     Object.assign(blockInfo, expanded.blocks);
     for (const sub of blocks.values()) Object.assign(roles, sub.roles);
   }
+  const groupInfo: Playbook["groups"] = [];
+  if (errors.length === 0 && pb.groups) groupInfo.push(...checkGroups(pb.groups, pb.steps.map((raw) => raw.id), finalSteps, err));
   if (errors.length === 0) {
     // Concurrency rule: two steps that may run together must not both edit files. Main steps
     // and after-tasks never run together; after-tasks may run with each other.
@@ -2746,7 +2939,11 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
         if (rawAdmit.poll === undefined) err(`${where} needs \`poll\`: events are a hint, the poll is the safety net (write \`queue: { admit: { script: ${rawAdmit.script}, poll: 10m } }\`)`);
         else if (pollMs === null) err(`${where}.poll: expected a duration such as 30s or 10m`);
         const wakeOn = rawAdmit.wake_on ? checkWakeOn(rawAdmit.wake_on, `${where}.wake_on`, err) : [];
-        if (!("error" in checked) && pollMs !== null) admit = { script: scriptPath(folder, checked.name), pollMs, wakeOn };
+        if (rawAdmit.where === "workspace") {
+          const refusal = workspaceScriptRefusal(folder);
+          if (refusal) err(`${where}.where: ${refusal}`);
+        }
+        if (!("error" in checked) && pollMs !== null) admit = { script: scriptPath(folder, checked.name), pollMs, wakeOn, ...(rawAdmit.where ? { where: rawAdmit.where } : {}) };
       }
       // The effects of the stage's `settle` steps: one meaning per outcome across the stage.
       const effects: Stage["effects"] = {};
@@ -2848,6 +3045,7 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
     warden,
     rateLimit: { priority: pb.quota_limit?.priority ?? pb.rate_limit?.priority ?? defaults.quota_limit?.priority ?? defaults.rate_limit?.priority ?? 0 },
     quotaLimits: defaults.quotaLimits ?? {},
+    ...(pb.pacing ? { paceOnHold: pb.pacing.on_hold } : {}),
     managerMode,
     exhaustedForMs: (defaults.providers?.exhausted_for ? parseDuration(defaults.providers.exhausted_for) : null) ?? DEFAULT_EXHAUSTED_FOR_MS,
     onExhausted: defaults.providers?.on_exhausted ?? "fail",
@@ -2871,10 +3069,12 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
       archiveWithRun: pb.workspace?.archive_with_run ?? defaults.workspace?.archive_with_run ?? true,
       archiveAfterMs: archiveAfterMs(pb.workspace?.archive_after ?? defaults.workspace?.archive_after),
       title: pb.workspace?.title ?? defaults.workspace?.title ?? null,
+      metadata: { ...(defaults.workspace?.metadata ?? {}), ...(pb.workspace?.metadata ?? {}) },
     },
     isolation,
     permissions: { onRequest: pb.permissions?.on_request ?? defaults.permissions?.on_request ?? DEFAULT_PERMISSION_POLICY },
     blocks: blockInfo,
+    groups: groupInfo,
     after: (pb.after ?? []).map((raw) => ({
       id: raw.id,
       title: raw.title ?? blocks.get(raw.id)?.title ?? stepLabel(raw.id),
@@ -2886,6 +3086,59 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
   if (pb.concurrency !== undefined && !singleton) entry.playbook.concurrency = pb.concurrency;
   if (singleton) entry.playbook.singleton = { ...singleton, stages };
   return { entry };
+}
+
+/**
+ * The `groups` of a playbook (ADR 2026-12-02-step-groups): presentation only. Refuses what would make the panel
+ * ambiguous: a bad or duplicate id, an id that is also a step (a block's key in the panel), an empty group, an unknown
+ * step (after-tasks included), a step twice or in two groups, steps out of file order or not next to each other.
+ * Contiguity is the order of the `steps` list as written, not the graph. Returns the groups with their run step ids:
+ * a `playbook:` step stands for all the steps it expanded into.
+ */
+function checkGroups(groups: Array<z.infer<typeof RawGroupSchema>>, order: string[], finalSteps: Step[], err: (message: string) => void): Playbook["groups"] {
+  const result: Playbook["groups"] = [];
+  const ids = new Set<string>();
+  const owner = new Map<string, string>();
+  for (const group of groups) {
+    const where = `groups.${group.id}`;
+    if (!ID.test(group.id)) err(`groups: "${group.id}": invalid id (lowercase letters, digits, - and _)`);
+    if (ids.has(group.id)) err(`groups: duplicate group id "${group.id}"`);
+    ids.add(group.id);
+    if (order.includes(group.id)) err(`${where}: the id is also a step id: name the group differently`);
+    if (group.steps.length === 0) {
+      err(`${where}: no steps (a group lists at least one step)`);
+      continue;
+    }
+    let sound = true;
+    for (const [index, id] of group.steps.entries()) {
+      if (group.steps.indexOf(id) !== index) {
+        err(`${where}: step "${id}" is listed twice`);
+        sound = false;
+      } else if (!order.includes(id)) {
+        err(`${where}: unknown step "${id}" (a group lists steps of \`steps\`, not after-tasks)`);
+        sound = false;
+      } else if (owner.has(id)) {
+        err(`${where}: step "${id}" is already in group "${owner.get(id)}"`);
+        sound = false;
+      } else owner.set(id, group.id);
+    }
+    if (!sound) continue;
+    const positions = group.steps.map((id) => order.indexOf(id));
+    if (positions.some((position, index) => index > 0 && position < positions[index - 1]!)) {
+      err(`${where}: steps must be listed in the order of the \`steps\` list (${[...group.steps].sort((a, b) => order.indexOf(a) - order.indexOf(b)).join(", ")})`);
+      continue;
+    }
+    const gap = positions.findIndex((position, index) => index > 0 && position !== positions[index - 1]! + 1);
+    if (gap > 0) {
+      const between = order.slice(positions[gap - 1]! + 1, positions[gap]!);
+      err(`${where}: not contiguous: ${between.map((id) => `"${id}"`).join(", ")} sit${between.length === 1 ? "s" : ""} between "${group.steps[gap - 1]}" and "${group.steps[gap]}" in the steps list`);
+      continue;
+    }
+    const members = new Set(group.steps);
+    const stepIds = finalSteps.filter((step) => !step.afterTask && (members.has(step.id) || [...members].some((id) => step.id.startsWith(`${id}.`)))).map((step) => step.id);
+    result.push({ id: group.id, title: group.title ?? stepLabel(group.id), steps: stepIds });
+  }
+  return result;
 }
 
 type RawStep = z.infer<typeof RawStepSchema>;
@@ -3256,7 +3509,10 @@ function expandBlocks(
       );
       const inputs = Object.fromEntries(Object.entries(step.inputs).map(([name, wired]) => [name, { ...wired, source: outer(wired.source) }]));
       const when = step.when?.map((condition) => ({ ...condition, source: outer(condition.source) }));
-      const texts = { ...(step.gate !== undefined ? { gate: outer(step.gate) } : {}) };
+      const texts = {
+        ...(step.gate !== undefined ? { gate: outer(step.gate) } : {}),
+        ...(step.choices.length > 0 ? { choices: step.choices.map((choice) => ({ ...choice, label: outer(choice.label) })) } : {}),
+      };
       for (const transition of Object.values(on)) if (transition.kind === "ask") transition.ask = outer(transition.ask);
       const branch = step.branch && { cases: step.branch.cases.map((candidate) => ({ ...candidate, ...(candidate.when ? { when: candidate.when.map((condition) => ({ ...condition, source: outer(condition.source) })) } : {}) })) };
       result.push({ ...step, needs: mapNeeds(step.needs), inputs, on, ...texts, ...(when ? { when } : {}), ...(branch ? { branch } : {}) });
@@ -3269,7 +3525,10 @@ function expandBlocks(
           return [outcome, mapped.kind === "ask" ? { ...mapped, ask: inner(step.id, sub, mapped.ask) } : mapped];
         }),
       );
-      const gate = innerStep.gate !== undefined ? { gate: inner(step.id, sub, innerStep.gate) } : {};
+      const gate = {
+        ...(innerStep.gate !== undefined ? { gate: inner(step.id, sub, innerStep.gate) } : {}),
+        ...(innerStep.choices.length > 0 ? { choices: innerStep.choices.map((choice) => ({ ...choice, label: inner(step.id, sub, choice.label) })) } : {}),
+      };
       const inputs = Object.fromEntries(
         Object.entries(innerStep.inputs).map(([name, wired]) => {
           const source = inner(step.id, sub, wired.source);
@@ -3284,6 +3543,7 @@ function expandBlocks(
       const branch = innerBranch && { cases: innerBranch.cases.map((candidate) => ({ ...candidate, ...(candidate.when ? { when: candidate.when.map((condition) => ({ ...condition, source: inner(step.id, sub, condition.source) })) } : {}) })) };
       result.push({
         ...rest,
+        ...(innerStep.kind === "agent" && !innerStep.paceOnHold && sub.paceOnHold ? { paceOnHold: sub.paceOnHold } : {}),
         id: `${step.id}.${innerStep.id}`,
         needs: innerStep.needs.length === 0 ? mapNeeds(step.needs) : innerStep.needs.map((need) => `${step.id}.${need}`),
         inputs,
@@ -3408,6 +3668,7 @@ function checkStepRefs(step: Step, steps: Step[], ancestors: Set<string>, blockI
 function checkTextRefs(step: Step, ancestors: Set<string>, steps: Step[], inputs: Record<string, VarDef>, err: (message: string) => void): void {
   const texts: Array<{ at: string; text: string; ask: boolean }> = [
     ...(step.gate ? [{ at: "gate.question", text: step.gate, ask: false }] : []),
+    ...(step.kind === "gate" ? step.choices.map((choice) => ({ at: `gate.choices.${choice.id}.label`, text: choice.label, ask: false })) : []),
     ...Object.entries(step.on).flatMap(([outcome, transition]) => (transition.kind === "ask" ? [{ at: `on.${outcome}.ask`, text: transition.ask, ask: true }] : [])),
   ];
   const byId = new Map(steps.map((candidate) => [candidate.id, candidate]));

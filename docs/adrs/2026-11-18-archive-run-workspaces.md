@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes the "default false" point (2) of `2026-11-17-archive-workspace-with-run.md`; the rest of that
+Accepted, except the unpushed-commits keep: Superseded by [2026-12-01-archive-ignores-unpushed-commits.md](2026-12-01-archive-ignores-unpushed-commits.md). Supersedes the "default false" point (2) of `2026-11-17-archive-workspace-with-run.md`; the rest of that
 decision stands. Relates to `2026-11-18-sidekick-subagent-workspace-archive.md`, which keeps archiving the hidden
 subagent workspaces about 10 minutes after they finish.
 

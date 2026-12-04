@@ -1,6 +1,6 @@
 import type { RateHold, Run, RunPriorityView } from "../shared/types";
 import { isDeferred, waitsForHuman } from "../shared/gates";
-import { isActive, isPaused, isPipeline, runningAfterTasks } from "../shared/types";
+import { isActive, isPaused, isPipeline, runDependencyWait, runningAfterTasks } from "../shared/types";
 import type { RateLimitsConfig } from "./config";
 import { instantOfOpenMs, isClosedAt, openMs, type ClosedHours } from "./closed-hours";
 import { windowModel, type ProviderUsage, type UsageSnapshot, type UsageWindow } from "./usage";
@@ -307,12 +307,15 @@ export class QuotaPacer {
 
 // ---------------------------------------------------------------- global limits
 
-/** Steps that count against the step limit: running agent and script steps of active runs. A gate, a hand-off and a fan-out are not work (a fan-out step waits for runs that need the capacity it would hold). */
+/** Steps that count against the step limit: running agent and script steps of active runs. A gate, a hand-off and a fan-out are not work (a fan-out step waits for runs that need the capacity it would hold). Nor is a dependency wait: a script step whose last check said "not yet" under `script.wait` burns no tokens and holds nothing (ADR 2026-12-01-dependency-wait). */
 export function runningStepCount(runs: Run[]): number {
   let count = 0;
   for (const run of runs) {
     if (run.archivedAt || isPipeline(run) || !isActive(run)) continue;
-    for (const step of run.playbook.steps) if ((step.kind === "agent" || step.kind === "script") && run.steps[step.id]?.status === "running") count += 1;
+    for (const step of run.playbook.steps) {
+      const state = run.steps[step.id];
+      if ((step.kind === "agent" || step.kind === "script") && state?.status === "running" && !state.attempts.at(-1)?.dependencyWait) count += 1;
+    }
   }
   return count;
 }
@@ -382,11 +385,13 @@ export const byQueue = (runs: Run[]) => (a: Run, b: Run) => runPriority(b, runs)
  * The runs the optional playbook cap admits: runs already started first (an admitted run is never pre-empted), then by priority,
  * then the oldest, up to `limit` (a stable order, so a hold never alternates between runs). A run started by a fan-out belongs to its
  * parent's admission, and a pipeline or an ended run takes no place. A run with a step running is always admitted: the cap only holds between steps.
+ * A run in a dependency wait takes no place either (ADR 2026-12-01-dependency-wait-timers): it burns nothing. When its wait ends and it wants to
+ * start its next step, it is a started run again and goes first; if the places went to other runs meanwhile, it is held (`playbooks`) like any run between steps.
  */
 export function admittedRunIds(runs: Run[], limit: number | null): Set<string> | null {
   if (limit === null) return null;
   const queue = byQueue(runs);
-  const candidates = runs.filter((run) => !run.archivedAt && !run.parent && !isPipeline(run) && isActive(run) && !isPaused(run)).sort((a, b) => Number(hasStarted(b)) - Number(hasStarted(a)) || queue(a, b));
+  const candidates = runs.filter((run) => !run.archivedAt && !run.parent && !isPipeline(run) && isActive(run) && !isPaused(run) && runDependencyWait(run) === null).sort((a, b) => Number(hasStarted(b)) - Number(hasStarted(a)) || queue(a, b));
   const admitted = new Set<string>();
   for (const run of candidates) if (admitted.size < limit) admitted.add(run.id);
   return admitted;

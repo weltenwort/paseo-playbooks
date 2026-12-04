@@ -3,9 +3,9 @@ import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertBranchName, assertNotOption, branchNameProblem } from "./branch-name";
-import { checkoutSnapshot, checkoutViolationSince, exportPaths, fetchBranch, freshenCheckout, freshRef, resolveCommit } from "./git";
+import { UNREADABLE_CHECKOUT, git as git2, checkoutSnapshot, checkoutViolationSince, exportPaths, fetchBranch, freshenCheckout, freshRef, resolveCommit } from "./git";
 
 const run = promisify(execFile);
 const temps: string[] = [];
@@ -109,6 +109,54 @@ describe("checkoutViolationSince", () => {
     await git(dir, "reset", "-q", "--hard", "HEAD@{1}");
     await writeFile(path.join(dir, "c"), "3");
     expect(await checkoutViolationSince(dir, baseline)).toMatch(/changed files: c/);
+  });
+});
+
+describe("the checkout reads of the guard", () => {
+  const flaky = (failures: number, text = "") => {
+    let calls = 0;
+    const read = vi.fn(async (_cwd: string, args: string[], _timeoutMs: number) => {
+      calls += 1;
+      if (calls <= failures) throw new Error("timed out");
+      return args[0] === "rev-parse" ? "abc\n" : text;
+    });
+    return { read, sleep: vi.fn(async () => {}) };
+  };
+
+  it("retries a read that fails once, with the 200 ms then 600 ms backoff", async () => {
+    const reader = flaky(1);
+    expect(await checkoutSnapshot("/x", reader)).toBe("abc\n");
+    expect(reader.sleep.mock.calls).toEqual([[200]]);
+    const twice = flaky(2);
+    expect(await checkoutSnapshot("/x", twice)).toBe("abc\n");
+    expect(twice.sleep.mock.calls).toEqual([[200], [600]]);
+  });
+
+  it("gives null after 3 tries, each read bounded by the timeout", async () => {
+    const reader = { ...flaky(99), timeoutMs: 1234 };
+    expect(await checkoutSnapshot("/x", reader)).toBeNull();
+    expect(reader.read).toHaveBeenCalledTimes(3);
+    expect(reader.read.mock.calls.every((call) => call[2] === 1234)).toBe(true);
+    expect(reader.sleep.mock.calls).toEqual([[200], [600]]);
+  });
+
+  it("really bounds a read: a git that hangs is killed at the timeout", async () => {
+    const dir = await repo();
+    const started = Date.now();
+    await expect(git2(dir, ["-c", "alias.slow=!sleep 5", "slow"], { timeoutMs: 100 })).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  it("reports an unreadable end snapshot as UNREADABLE_CHECKOUT, not a change; a real change is never retried", async () => {
+    const dir = await repo();
+    const baseline = (await checkoutSnapshot(dir))!;
+    const dead = flaky(99);
+    expect(await checkoutViolationSince(dir, baseline, dead)).toBe(UNREADABLE_CHECKOUT);
+    expect(UNREADABLE_CHECKOUT).toBe("the checkout could not be read");
+    await writeFile(path.join(dir, "c"), "3");
+    const spy = { read: vi.fn((cwd: string, args: string[]) => run("git", ["-C", cwd, ...args]).then((r) => r.stdout)), sleep: vi.fn(async () => {}) };
+    expect(await checkoutViolationSince(dir, baseline, spy)).toMatch(/changed files: c/);
+    expect(spy.sleep).not.toHaveBeenCalled();
   });
 });
 

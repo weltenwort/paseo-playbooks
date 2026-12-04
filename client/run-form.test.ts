@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Playbook, PlaybookEntry } from "../shared/types";
-import { defaultProject, inputErrors, projectsOf, runButtonState, runnablePlaybooks } from "./run-form";
+import { defaultProject, inputErrors, projectTarget, projectsOf, runButtonState, runnablePlaybooks } from "./run-form";
 
 const pb = (inputs: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ id: "p", title: "P", inputs, ...extra }) as unknown as Playbook;
 const entry = (id: string, playbook: Playbook | null, errors: string[] = []) => ({ id, playbook, errors }) as unknown as PlaybookEntry;
@@ -57,5 +57,26 @@ describe("runButtonState", () => {
     expect(runButtonState(0, true)).toBe("loading");
     expect(runButtonState(0, false)).toBe("empty");
     expect(runButtonState(2, true)).toBe("ready");
+  });
+});
+
+describe("projectsOf with the project registry", () => {
+  const ws = (id: string, projectId: string, projectLabel: string) => ({ id, projectId, projectLabel });
+  it("adds a registry project that has no workspace, with its root checkout", () => {
+    expect(projectsOf([], [{ projectId: "a", label: "Alpha", root: "/r/a" }])).toEqual([{ projectId: "a", label: "Alpha", workspaceId: "", root: "/r/a" }]);
+  });
+  it("dedupes by project id: a project with a workspace keeps it", () => {
+    expect(projectsOf([ws("w1", "b", "Beta")], [{ projectId: "b", label: "Beta", root: "/r/b" }, { projectId: "a", label: "Alpha", root: "/r/a" }])).toEqual([
+      { projectId: "a", label: "Alpha", workspaceId: "", root: "/r/a" },
+      { projectId: "b", label: "Beta", workspaceId: "w1" },
+    ]);
+  });
+  it("names the workspace when there is one, else the project's root checkout", () => {
+    expect(projectTarget({ projectId: "b", workspaceId: "w1" })).toEqual({ workspaceId: "w1" });
+    expect(projectTarget({ projectId: "a", workspaceId: "", root: "/r/a" })).toEqual({ workspaceId: "", project: { id: "a", root: "/r/a" } });
+  });
+  it("a project with no workspace makes the button ready once it has a runnable playbook", () => {
+    expect(runButtonState(1, false)).toBe("ready");
+    expect(runButtonState(0, false)).toBe("empty");
   });
 });

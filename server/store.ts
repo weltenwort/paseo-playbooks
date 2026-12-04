@@ -5,6 +5,7 @@ import path from "node:path";
 import { pluginDataDir } from "./data-dir";
 import { upcastRunNames } from "../shared/legacy-names";
 import { RunSchema, type Run } from "../shared/types";
+import { accrueWaits } from "../shared/wait";
 import { DEFAULT_EVENT_CORE, type EventCoreConfig } from "./config";
 import { areaOfEvent, checkParity, genesisType, takeEvents, verifyLog, type Area, type DomainEvent } from "./event-core";
 import { DEFAULT_COMPACT_BYTES, EventLog, LOG_SUFFIX } from "./event-log";
@@ -116,6 +117,7 @@ export class RunStore {
       const working = structuredClone(run);
       repairRun(working);
       const result = await fn(working);
+      accrueWaits(working, new Date().toISOString());
       const events = takeEvents(working);
       // A mutation that changed nothing (a tick with nothing to do) writes nothing: same file, same snapshot.
       if (events.length === 0 && isDeepStrictEqual(run, working)) return result;

@@ -1,4 +1,5 @@
 import type { Run, RunStep, RunSummary } from "./types";
+import { stepWaitedMs } from "./wait";
 
 /** Slow-step warning (ADR 2026-11-12-slow-step-warning): `runs` latest completed runs make the baseline, `factor` times it is slow. */
 export interface SlowWarning {
@@ -25,6 +26,10 @@ export interface SlowStepView {
   status: string;
   startedAt: string | null;
   endedAt: string | null;
+  /** In a dependency wait (ADR 2026-12-01-dependency-wait): waiting on other PRs or runs is not slowness, so it never warns. */
+  dependencyWait?: boolean;
+  /** Ms spent in dependency waits that are over (ADR 2026-12-01-dependency-wait-timers): not part of how long the step took. */
+  waitedMs?: number;
 }
 
 /** What the warning needs of a run: a full run or a summary reduces to this. */
@@ -47,7 +52,7 @@ export interface SlowInfo {
 /** When a step's work began (its first attempt) and ended (the last attempt, once the step is over). */
 export function stepTiming(step: RunStep): { startedAt: string | null; endedAt: string | null } {
   const first = step.attempts[0];
-  const last = step.attempts.at(-1);
+  const last = step.attempts?.at(-1);
   const over = step.status === "completed" || step.status === "failed";
   return { startedAt: first?.startedAt ?? null, endedAt: over ? (last?.endedAt ?? null) : null };
 }
@@ -56,7 +61,9 @@ export function stepTiming(step: RunStep): { startedAt: string | null; endedAt: 
 export function slowView(run: Run | RunSummary): SlowRunView {
   const steps: Record<string, SlowStepView> = {};
   for (const [id, step] of Object.entries(run.steps)) {
-    steps[id] = "attempts" in step ? { status: step.status, ...stepTiming(step) } : { status: step.status, startedAt: step.startedAt, endedAt: step.endedAt };
+    steps[id] = "attempts" in step
+      ? { status: step.status, ...stepTiming(step), dependencyWait: step.status === "running" && step.attempts.at(-1)?.dependencyWait != null, waitedMs: stepWaitedMs(step) }
+      : { status: step.status, startedAt: step.startedAt, endedAt: step.endedAt, dependencyWait: step.dependencyWait, waitedMs: step.waitedMs };
   }
   return { id: run.id, playbook: { id: run.playbook.id, slowWarning: run.playbook.slowWarning }, steps };
 }
@@ -70,9 +77,10 @@ function ms(iso: string | null): number | null {
 /** How long a step took or has taken so far; null when it has not started. */
 export function elapsedMs(step: SlowStepView, now: number): number | null {
   const start = ms(step.startedAt);
+  if (step.dependencyWait) return null;
   if (start === null || step.status === "pending" || step.status === "ready" || step.status === "skipped") return null;
   const end = ms(step.endedAt) ?? now;
-  return Math.max(0, end - start);
+  return Math.max(0, end - start - (step.waitedMs ?? 0));
 }
 
 /**

@@ -1,9 +1,9 @@
-import { isActive, isPaused, isTerminal, type Run } from "../shared/types";
+import { isActive, isPaused, isTerminal, runDependencyWait, type Run } from "../shared/types";
 
 /** How a run reads at a glance, most urgent first: its dot group and its tab order. */
-export type RunTone = "waiting" | "running" | "paused" | "failed" | "done" | "seen";
+export type RunTone = "waiting" | "running" | "dependency" | "paused" | "failed" | "done" | "seen";
 
-export const RUN_TONES: readonly RunTone[] = ["waiting", "running", "paused", "failed", "done", "seen"];
+export const RUN_TONES: readonly RunTone[] = ["waiting", "running", "dependency", "paused", "failed", "done", "seen"];
 
 /** Finished runs not opened yet go to History on their own this long after they ended. */
 export const SHELVE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -16,7 +16,7 @@ export function isRead(run: Run, readRuns: readonly string[]): boolean {
   return run.seenAt !== null || readRuns.includes(run.id);
 }
 
-export function runTone(run: Pick<Run, "status" | "pausedAt" | "rateHold"> & { after: Record<string, { status: string }> }, read: boolean): RunTone {
+export function runTone(run: Pick<Run, "status" | "pausedAt" | "rateHold"> & { after: Record<string, { status: string }> } & Partial<Pick<Run, "steps" | "gates">>, read: boolean): RunTone {
   if (isTerminal(run.status)) {
     if (run.status !== "completed") return "failed";
     return read ? "seen" : "done";
@@ -24,6 +24,10 @@ export function runTone(run: Pick<Run, "status" | "pausedAt" | "rateHold"> & { a
   // Paused by hand, or held by rate limiting ("on hold"): the fixed paused violet, never the running blue.
   if (isPaused(run)) return "paused";
   if (run.status === "waiting_gate" || run.status === "boarding") return "waiting";
+  // Only waiting on other PRs or runs (ADR 2026-12-01-dependency-wait): teal, not the running blue; a rate hold does not hide it.
+  // A summary carries the answer; a full run derives it. Either may be missing on runs from an older server.
+  const summarized = (run as { dependencyWait?: unknown }).dependencyWait;
+  if (summarized !== undefined ? summarized : run.steps && run.gates && runDependencyWait({ ...run, steps: run.steps, gates: run.gates })) return "dependency";
   return run.rateHold ? "paused" : "running";
 }
 

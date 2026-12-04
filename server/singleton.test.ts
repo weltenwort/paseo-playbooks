@@ -290,6 +290,18 @@ describe("singleton pipelines: a hand-off gives the task away", () => {
     expect(runtime.hasReservation(started.workspaceId)).toBe(true);
     await expect(runtime.startPlaybookElsewhere({ workspaceId: dev.workspaceId, cwd: "/" }, "apply", {})).rejects.toThrow(/is a singleton/);
   });
+  it("passes workspace.metadata to the creation of the new workspace, and none when unset", async () => {
+    const meta = { "kubernetes-sandbox.execution": { connectionId: "standard", profile: "docker", privileged: true } };
+    const withMeta = FORGET.replace("title: Forget\n", `title: Forget\nworkspace: { metadata: ${JSON.stringify(meta)} }\n`);
+    const { store, runtime, created } = await setup({ "apply.yaml": APPLY, "forget.yaml": FORGET, "metaforget.yaml": withMeta });
+    await runtime.startPlaybook({ id: "m1", workspaceId: "ws1", cwd: "/" }, "forget", { pr_url: "1" });
+    await until(() => batchAt(store, "dev") !== undefined);
+    const dev = batchAt(store, "dev")!;
+    await runtime.startPlaybookElsewhere({ workspaceId: dev.workspaceId, cwd: "/" }, "metaforget", { pr_url: "1" });
+    expect(created.at(-1)).toMatchObject({ metadata: meta });
+    await runtime.startPlaybookElsewhere({ workspaceId: dev.workspaceId, cwd: "/" }, "forget", { pr_url: "2" });
+    expect(created.at(-1)).not.toHaveProperty("metadata");
+  });
   it("titles the new workspace with workspaceName (sanitized), never changing the branch, in start_playbook and the panel RPC", async () => {
     const { store, runtime, created } = await setup({ "apply.yaml": APPLY, "forget.yaml": FORGET });
     await runtime.startPlaybook({ id: "m1", workspaceId: "ws1", cwd: "/" }, "forget", { pr_url: "1" });

@@ -8,12 +8,12 @@ import { describe, expect, it } from "vitest";
  * goes through `t(...)`, names of icons and identifiers are not matched. A string built in a
  * helper or a ternary is outside what it can see.
  */
-const FILES = ["client", "client/sidekick"].flatMap((dir) => readdirSync(dir).filter((name) => name.endsWith(".tsx")).map((name) => join(dir, name)));
+const FILES = ["client"].flatMap((dir) => readdirSync(dir).filter((name) => name.endsWith(".tsx")).map((name) => join(dir, name)));
 const TEXT_ATTRIBUTES = /\b(?:label|placeholder|accessibilityLabel|accessibilityHint|title|hint|description)="([^"]*[A-Za-z]{2}[^"]*)"/g;
 const JSX_TEXT = /(?<![=\-\w)])>\s*([A-Za-z][^<>{}=;]*[a-z][^<>{}=;]*?)\s*<\/?[A-Za-z]/g;
 
-/** Literals that are not prose: the plus of an add button, a symbol, an abbreviation, the names of the plugin and of the Sidekick feature. */
-const ALLOWED = new Set<string>(["+", "Playbooks", "Sidekick"]);
+/** Literals that are not prose: the plus of an add button, a symbol, an abbreviation, the name of the plugin. */
+const ALLOWED = new Set<string>(["+", "Playbooks"]);
 
 function findings(path: string): string[] {
   const found: string[] = [];

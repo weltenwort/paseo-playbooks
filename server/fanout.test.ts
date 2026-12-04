@@ -20,7 +20,7 @@ afterEach(async () => {
 /** Just enough of the daemon API: idle agents, a workspace per `workspaces.create`, a manager per workspace. */
 function fakePaseo(dir: string) {
   const sent: Array<{ agentId: string; text: string }> = [];
-  const created: Array<{ title: string; source: unknown }> = [];
+  const created: Array<{ title: string; source: unknown; background?: boolean }> = [];
   let agents = 0;
   const ref = (agentId: string) => ({
     refresh: async () => ({ agent: { id: agentId, status: "idle", provider: "claude", model: null, archivedAt: null, pendingPermissions: [] } }),
@@ -32,12 +32,12 @@ function fakePaseo(dir: string) {
     const id = `mgr${++agents}`;
     return { id, send: async (text: string) => void sent.push({ agentId: id, text }) };
   };
-  const workspace = (id: string) => ({ id, projectId: "p", workspaceDirectory: dir });
+  const workspace = (id: string) => ({ id, projectId: "p", workspaceDirectory: dir, background: created[Number(id.slice(2)) - 1]?.background });
   const paseo = {
     agents: { ref },
     workspaces: {
       ref: (id: string) => ({ refresh: async () => workspace(id), agents: { create: createAgent }, archive: async () => undefined }),
-      create: async (input: { title: string; source: unknown }) => {
+      create: async (input: { title: string; source: unknown; background?: boolean }) => {
         created.push(input);
         return { id: `wt${created.length}`, agents: { create: createAgent } };
       },
@@ -187,6 +187,8 @@ describe("fan-out loading", () => {
     expect(await bad(`${SPAWN}\n    outputs: { x: {} }`)).toMatch(/`outputs` does not apply to a fan-out step/);
     expect(await bad(SPAWN.replace("some_failed", "nope"))).toMatch(/on.nope: not an outcome of a fan-out step/);
     expect(await bad(SPAWN.replace("max_active: 2", "max_active: 0"))).toMatch(/max_active/);
+    expect(await bad(SPAWN.replace("max_active: 2", 'background: "true"'))).toMatch(/background/);
+    expect(await bad(`${SPAWN}\n    background: true`)).toMatch(/background/);
     expect(await bad(SPAWN.replace("    fanout:", "    fanout:\n      extra: 1"))).toMatch(/extra/);
   });
 
@@ -208,6 +210,18 @@ steps:
 });
 
 describe("fan-out runs", () => {
+  it.each([true, false])("propagates background workspace creation through descendants when configured as %s", async (background) => {
+    const outer = SPAWN.replace("max_active: 2", `max_active: 1\n      background: ${background}`);
+    const inner = parent(SPAWN.replace("playbook: child", "playbook: leaf").replace("max_active: 2", "max_active: 1\n      background: false"))
+      .replace("title: Parent", "title: Child\ninputs: { item: {}, base: {} }");
+    const ctx = await setup({ "parent.yaml": parent(outer), "child.yaml": inner, "leaf.yaml": CHILD });
+    await startParent(ctx);
+    await until(() => ctx.created.length === 1);
+    await createChild(ctx, 1, "a");
+    await until(() => ctx.created.length === 2);
+    expect(ctx.created.map((workspace) => workspace.background)).toEqual(background ? [true, true] : [undefined, undefined]);
+  });
+
   it("titles a child's workspace from the child playbook's workspace.title and the child's own inputs", async () => {
     const child = CHILD.replace("inputs:\n", "workspace: { title: \"Ship {item}\" }\ninputs:\n");
     const ctx = await setup({ "parent.yaml": parent(SPAWN.replace(/      workspace_name:.*\n/, "")), "child.yaml": child });

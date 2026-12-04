@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by 2026-12-04-project-playbooks-manager-menu.md
 
 ## Context
 

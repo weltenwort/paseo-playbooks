@@ -26,6 +26,8 @@ export interface ReservationView {
 export interface ProjectLimitsInput {
   projectId: string;
   label: string;
+  /** The limits switched off for the project (ADR 2026-12-01-project-limit-switches): `limits` still shows what resolves, the pacing below ignores what is off. */
+  disabled?: { burnRate: boolean; offHours: boolean };
   unitCost?: Record<string, Record<string, number>>;
   /** What is learned per playbook of the project (the reset controls). */
   burnRates?: QuotaBurnRate[];
@@ -48,8 +50,10 @@ export function buildQuotaLimitation(input: { projects: ProjectLimitsInput[]; no
   /** The distinct (usable percent, closed hours) pairs of the projects that pace, with their labels. */
   const pacing = new Map<string, { percent: number; closed: ClosedHours | null | undefined; labels: string[] }>();
   for (const project of projects) {
+    if (project.disabled?.burnRate) continue;
     for (const set of project.sets.filter((candidate) => candidate.config.quota.pacing)) {
-      const { usablePercent: percent, closedHours } = set.config.quota;
+      const { usablePercent: percent } = set.config.quota;
+      const closedHours = project.disabled?.offHours ? null : set.config.quota.closedHours;
       const key = `${percent}|${closedKey(closedHours) ?? ""}`;
       const entry = pacing.get(key) ?? { percent, closed: closedHours, labels: [] };
       if (!entry.labels.includes(project.label)) entry.labels.push(project.label);
@@ -120,9 +124,10 @@ export function buildQuotaLimitation(input: { projects: ProjectLimitsInput[]; no
     };
   });
 
-  const everyone: QuotaProject[] = projects.map(({ projectId, label, sets, unitCost, burnRates }) => ({
+  const everyone: QuotaProject[] = projects.map(({ projectId, label, sets, unitCost, burnRates, disabled }) => ({
     projectId,
     label,
+    ...(disabled?.burnRate || disabled?.offHours ? { disabled } : {}),
     ...(unitCost ? { unitCost } : {}),
     ...(burnRates ? { burnRates } : {}),
     limits: sets.map(({ repos, config }) => ({ repos, pacing: config.quota.pacing, usablePercent: config.quota.usablePercent, ...(closedView(config.quota.closedHours) ? { closedHours: closedView(config.quota.closedHours), closedKey: closedKey(config.quota.closedHours), closedNow: closedNowView(config.quota.closedHours, nowMs), closedWeek: closedWeek(config.quota.closedHours!, nowMs) } : {}), stepsLimit: config.steps, runsLimit: config.playbooks })),

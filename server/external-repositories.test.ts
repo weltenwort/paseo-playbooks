@@ -5,7 +5,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { findEntry, findInternal } from "../shared/repos";
 import type { Run } from "../shared/types";
-import { expandHome, readExternalRepositories, setExternalRepository, userConfigFile } from "./config";
+import { expandHome, readExternalRepositories, setExternalRepository, setProjectProfile, userConfigFile } from "./config";
+import { pluginDataDir } from "./data-dir";
+import { GLOBAL_REPO } from "../shared/repos";
 import { chooseDefinition, resolveForNewRun } from "./fresh";
 import { gatesOnBehalfSetting, hasPlaybooks, playbookAccess, listExternalRepositories, loadPlaybooks, loadRepositoryFolder, loadSidekick, projectProfiles } from "./loader";
 import { Runtime } from "./runtime";
@@ -338,5 +340,55 @@ describe("external repositories: validate a clone", () => {
     const other = (await loadRepositoryFolder(clone))!;
     // An unregistered clone goes by its folder's name, made a valid id.
     expect(new Set(other.entries.map((entry) => entry.repo))).toEqual(new Set([path.basename(clone).toLowerCase().replace(/[^a-z0-9_-]/g, "-")]));
+  });
+});
+
+describe("external repositories next to the @global library", () => {
+  async function library(): Promise<void> {
+    await put(path.join(pluginDataDir(), "playbooks"), { "smoke.yaml": PLAYBOOK("inspector"), "roles/inspector/role.yaml": ROLE("Global inspector") });
+  }
+
+  it("loads both in one project; turning @global off leaves the external repository on", async () => {
+    const own = await workspace();
+    await library();
+    await writeConfig(`repositories:\n  mine: { path: ${await repository()} }\n`);
+    expect(ids(await loadPlaybooks(own, { projectId: "shop" }))).toEqual(["@global:smoke", "deploy", "mine:check", "mine:deploy", "review"]);
+    const rows = (await projectProfiles(own, "shop")).profiles;
+    expect(rows.map((row) => [row.id, row.source, row.active])).toEqual([["default", "workspace", true], [GLOBAL_REPO, "global", true], ["mine", "external", true]]);
+
+    await setProjectProfile("shop", GLOBAL_REPO, false);
+    expect(ids(await loadPlaybooks(own, { projectId: "shop" }))).toEqual(["deploy", "mine:check", "mine:deploy", "review"]);
+    // The repository entry survives the toggle's write, and the toggle survives a repository write.
+    await setExternalRepository("other", await repository());
+    const after = (await projectProfiles(own, "shop")).profiles;
+    expect(after.map((row) => [row.id, row.active])).toEqual([["default", true], [GLOBAL_REPO, false], ["mine", true], ["other", true]]);
+  });
+
+  it("records each run's own source: global, external", async () => {
+    const own = await workspace();
+    await library();
+    await writeConfig(`repositories:\n  mine: { path: ${await repository()} }\n`);
+    const loaded = await loadPlaybooks(own, { projectId: "shop" });
+    const sources = Object.fromEntries((await resolveForNewRun(own, loaded)).map((resolved) => [resolved.entry.id, resolved.source]));
+    expect(sources).toMatchObject({ "@global:smoke": "global", "mine:deploy": "external", deploy: "workspace" });
+  });
+
+  it("gives the full manager tools when @global has playbooks, the reduced ones when only external repositories do", async () => {
+    const empty = await tempDir();
+    await writeConfig(`repositories:\n  mine: { path: ${await repository()} }\n`);
+    expect(await playbookAccess(empty)).toBe("external");
+    await library();
+    expect(await playbookAccess(empty)).toBe("own");
+    // Neither counts as the workspace's own playbooks: the starter still goes in.
+    expect(await createStarter(empty)).not.toHaveLength(0);
+  });
+
+  it("refuses script.where: workspace in an external repository, like in the @global library", async () => {
+    const own = await tempDir();
+    const repo = await repository({ "pinned.yaml": "steps:\n  - id: check\n    script: { run: check.sh, where: workspace }\n" });
+    await writeConfig(`repositories:\n  mine: { path: ${repo} }\n`);
+    const entry = (await loadPlaybooks(own)).entries.find((candidate) => candidate.id === "mine:pinned");
+    expect(entry?.playbook).toBeNull();
+    expect(entry?.errors.join("\n")).toMatch(/script\.where: .*external repository on the daemon/);
   });
 });

@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { chmod, cp, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { removedGitlinks } from "./git";
 import { definitionNote } from "./tools";
 import { resolveForNewRun } from "./fresh";
@@ -397,6 +397,85 @@ describe("isolated runs", () => {
     await expect(ctx.runtime.startPlaybook(mgr("m5", ctx.dir), "iso", {})).rejects.toThrow(/without isolation/);
   });
 
+  it("fails an isolated start visibly and requires a readable baseline before restart", async () => {
+    const ctx = await runtimeSetup();
+    const index = path.join(ctx.dir, ".git", "index");
+    const backup = await readFile(index);
+    await writeFile(index, "unreadable index");
+    let run;
+    try {
+      run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "iso", {});
+      expect(run).toMatchObject({ status: "failed", failure: expect.stringContaining("Infrastructure error") });
+      expect(run.history).toContainEqual(expect.objectContaining({ type: "guard_not_armed", stepId: null }));
+      expect(run.steps.work!.attempts).toHaveLength(0);
+
+      await expect(ctx.runtime.restartRun(run.id, "work", null, "m1")).rejects.toThrow("Infrastructure error");
+      expect(ctx.store.get(run.id)!.status).toBe("failed");
+      expect(ctx.created).toHaveLength(0);
+    } finally {
+      await writeFile(index, backup);
+    }
+
+    const { run: restarted } = await ctx.runtime.restartRun(run.id, "work", null, "m1");
+    expect(restarted.worktree!.workspaceSnapshot).toContain(await git(ctx.dir, "rev-parse", "HEAD"));
+    const { agentId } = await ctx.runtime.startStep("m1", run.id, "work", "");
+    await writeFile(path.join(ctx.dir, "wrong-tree.txt"), "wrong tree");
+    await ctx.runtime.report(agentId, { outcome: "success", summary: "done", outputs: {} });
+    await ctx.runtime.onTurnEnded(agentId, "completed");
+    expect(ctx.store.get(run.id)!.history).toContainEqual(expect.objectContaining({
+      type: "isolation_violation",
+      detail: expect.stringContaining("wrong-tree.txt"),
+    }));
+  });
+
+  it("tells the manager about persistent end-of-step unreadability, retries, and allows restart", async () => {
+    const ctx = await runtimeSetup({
+      extraFiles: { ".paseo/plugins/playbooks/retry.yaml": ISO_PLAYBOOK.replace("  - id: work", "  - id: work\n    retries: 0") },
+    });
+    await ctx.runtime.watchEvents();
+    const run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "retry", {});
+    const index = path.join(ctx.dir, ".git", "index");
+    const backup = await readFile(index);
+    try {
+      for (let n = 1; n <= 4; n += 1) {
+        const { agentId, attempt } = await ctx.runtime.startStep("m1", run.id, "work", "");
+        expect(attempt).toBe(n);
+        if (n === 1) await writeFile(index, "unreadable index");
+        await ctx.runtime.report(agentId, { outcome: "success", summary: "done", outputs: {} });
+        const sentBefore = ctx.sent.length;
+        await ctx.runtime.onTurnEnded(agentId, "completed");
+        expect(ctx.store.get(run.id)!.steps.work!.attempts.at(-1)).toMatchObject({
+          infraFailure: "infra_unreadable_checkout",
+          report: { outcome: "failure" },
+        });
+        expect(ctx.sent.slice(sentBefore).some(({ agentId, text }) => agentId === "m1" && text.includes("Infrastructure error (infra_unreadable_checkout)"))).toBe(true);
+        const after = await ctx.runtime.completeStep("m1", run.id, "work", { outcome: "failure" });
+        expect(after.steps.work!.status).toBe(n <= 3 ? "ready" : "failed");
+        await ctx.runtime.onTurnEnded("m1", "completed");
+      }
+
+      const ended = ctx.store.get(run.id)!;
+      expect(ended.status).toBe("failed");
+      expect(ended.worktree!.keptFor).not.toBe("violation");
+      expect(ended.history.some(({ type }) => type.endsWith("_violation"))).toBe(false);
+      await ctx.runtime.watchEvents();
+      expect((await ctx.runtime.bus.recent()).events).toContainEqual(expect.objectContaining({
+        type: "run.failed",
+        runId: run.id,
+        payload: expect.objectContaining({ restartableFrom: ["work"] }),
+      }));
+    } finally {
+      await writeFile(index, backup);
+    }
+
+    const { run: restarted } = await ctx.runtime.restartRun(run.id, "work", null, "m1");
+    const { agentId } = await ctx.runtime.startStep("m1", restarted.id, "work", "");
+    await ctx.runtime.report(agentId, { outcome: "success", summary: "recovered", outputs: {} });
+    await ctx.runtime.onTurnEnded(agentId, "completed");
+    const completed = await ctx.runtime.completeStep("m1", restarted.id, "work", { outcome: "success" });
+    expect(completed.status).toBe("completed");
+  }, 15_000);
+
   it("fails the step, naming the paths, when an agent edited the original workspace instead", async () => {
     const ctx = await runtimeSetup();
     const run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "iso", {});
@@ -469,6 +548,18 @@ describe("isolated runs", () => {
     expect(existsSync(canceled.worktree!.path)).toBe(false);
   });
 
+  it("keeps the worktree of a canceled run with an unpushed commit", async () => {
+    const ctx = await runtimeSetup();
+    const run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "iso", {});
+    const dir = run.worktree!.path;
+    await git(dir, "commit", "-qm", "local work", "--allow-empty");
+    const tip = await git(dir, "rev-parse", "HEAD");
+    await ctx.runtime.cancelRun(run.id, "stop", null);
+    await ctx.runtime.onTurnEnded("m1", "completed");
+    expect(ctx.store.get(run.id)!.worktree!.state).toBe("kept");
+    expect(await git(dir, "rev-parse", "HEAD")).toBe(tip);
+  });
+
   it("waits while an agent of the run is still running", async () => {
     const ctx = await runtimeSetup();
     const run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "iso", {});
@@ -539,7 +630,7 @@ describe("isolated runs", () => {
       await failRun(ctx, run.id);
       await ctx.runtime.onTurnEnded("m1", "completed");
       expect(ctx.store.get(run.id)!.worktree).toMatchObject({ state: "kept", keptFor: "failed" });
-      expect(existsSync(path.join(run.worktree!.path, ".cache"))).toBe(true);
+      expect(existsSync(path.join(run.worktree!.path, ".cache"))).toBe(false);
       // Still inside the window.
       await ctx.runtime.onTurnEnded("m1", "completed");
       expect(existsSync(run.worktree!.path)).toBe(true);
@@ -600,6 +691,70 @@ describe("isolated runs", () => {
     const ended = ctx.store.get(run.id)!;
     expect(ended.worktree!.state).toBe("kept");
     expect(ended.history.some((event) => event.type === "isolation_violation" && event.detail.includes("oops.txt"))).toBe(true);
+  });
+
+  it("an unreadable original checkout at the end of the run is no violation: no violation keep, no isolation_violation", async () => {
+    const ctx = await runtimeSetup();
+    const run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "iso", {});
+    const hidden = `${ctx.dir}.hidden`;
+    await rename(ctx.dir, hidden);
+    try {
+      await ctx.runtime.cancelRun(run.id, "stop", null);
+      await ctx.runtime.onTurnEnded("m1", "completed");
+    } finally {
+      await rename(hidden, ctx.dir);
+    }
+    const ended = ctx.store.get(run.id)!;
+    expect(ended.worktree!.keptFor ?? null).not.toBe("violation");
+    expect(ended.history.some((event) => event.type === "isolation_violation")).toBe(false);
+  });
+
+  describe("a worktree kept for an isolation violation", () => {
+    const violate = async (ctx: Awaited<ReturnType<typeof runtimeSetup>>) => {
+      const run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "iso", {});
+      await mkdir(path.join(run.worktree!.path, ".cache"), { recursive: true });
+      await writeFile(path.join(run.worktree!.path, ".cache", "blob"), "x");
+      await writeFile(path.join(ctx.dir, "oops.txt"), "x");
+      await ctx.runtime.cancelRun(run.id, "stop", null);
+      await ctx.runtime.onTurnEnded("m1", "completed");
+      return run;
+    };
+
+    it("records its own reason, purges .cache at once and is removed once the checkout is repaired", async () => {
+      const ctx = await runtimeSetup();
+      const run = await violate(ctx);
+      expect(ctx.store.get(run.id)!.worktree).toMatchObject({ state: "kept", keptFor: "violation" });
+      expect(existsSync(path.join(run.worktree!.path, ".cache"))).toBe(false);
+      // Still violated: kept, and no second event.
+      await ctx.runtime.onTurnEnded("m1", "completed");
+      expect(ctx.store.get(run.id)!.history.filter((event) => event.type === "isolation_violation")).toHaveLength(1);
+      expect(existsSync(run.worktree!.path)).toBe(true);
+      await rm(path.join(ctx.dir, "oops.txt"));
+      await ctx.runtime.onTurnEnded("m1", "completed");
+      expect(ctx.store.get(run.id)!.worktree!.state).toBe("removed");
+      expect(existsSync(run.worktree!.path)).toBe(false);
+    });
+
+    it("is removed while the disk is under pressure even if the checkout is still changed", async () => {
+      let used = 0.5;
+      const ctx = await runtimeSetup({ runtime: { diskUsedFraction: async () => used } });
+      const run = await violate(ctx);
+      expect(existsSync(run.worktree!.path)).toBe(true);
+      used = 0.9;
+      await ctx.runtime.onTurnEnded("m1", "completed");
+      expect(ctx.store.get(run.id)!.worktree!.state).toBe("removed");
+    });
+  });
+
+  it("runs the cleanup sweep on a slow timer with no run active", async () => {
+    const ctx = await runtimeSetup({ runtime: { cleanupIntervalMs: 50 } });
+    const run = await ctx.runtime.startPlaybook(mgr("m1", ctx.dir), "iso", {});
+    await writeFile(path.join(ctx.dir, "oops.txt"), "x");
+    await ctx.runtime.cancelRun(run.id, "stop", null);
+    await ctx.runtime.onTurnEnded("m1", "completed");
+    expect(ctx.store.get(run.id)!.worktree!.keptFor).toBe("violation");
+    await rm(path.join(ctx.dir, "oops.txt"));
+    await vi.waitFor(() => expect(ctx.store.get(run.id)!.worktree!.state).toBe("removed"), { timeout: 5000 });
   });
 
   it("brings the worktree back when an ended run is restarted", async () => {

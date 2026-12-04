@@ -16,12 +16,19 @@ export function sanitizeWorkspaceName(raw: string | undefined | null): string | 
   return text || undefined;
 }
 
-/** The `{input}` placeholders of a `workspace.title` template, in order of appearance. */
+/** The `{input}` / `{input|pr}` placeholders of a `workspace.title` template, in order of appearance. */
 export function workspaceTitleRefs(template: string): string[] {
   return [...template.matchAll(TITLE_PLACEHOLDER)].map((match) => match[1]!);
 }
 
-const TITLE_PLACEHOLDER = /\{([A-Za-z_][\w-]*)\}/g;
+const TITLE_PLACEHOLDER = /\{([A-Za-z_][\w-]*)(?:\|(pr))?\}/g;
+
+/** The `pr` filter: every GitHub pull request URL (or `owner/repo#n`) in the text as `owner/repo#n`, joined by `, `. Other text is kept as is. */
+function shortenPrs(text: string): string {
+  const refs = [...text.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g)].map((m) => `${m[1]}#${m[2]}`);
+  if (refs.length > 0) return refs.join(", ");
+  return text.split(/\s+/).filter(Boolean).join(", ");
+}
 
 /**
  * The template filled from the run's inputs, or null when it cannot be filled completely: a placeholder names an
@@ -29,11 +36,11 @@ const TITLE_PLACEHOLDER = /\{([A-Za-z_][\w-]*)\}/g;
  */
 function fillTitle(template: string, inputs: Record<string, unknown>): string | null {
   let complete = true;
-  const text = template.replace(TITLE_PLACEHOLDER, (_whole, name: string) => {
+  const text = template.replace(TITLE_PLACEHOLDER, (_whole, name: string, filter?: string) => {
     const value = inputs[name];
     const rendered = value === undefined || value === null ? "" : typeof value === "string" ? value : typeof value === "object" ? JSON.stringify(value) : String(value);
     if (rendered.trim() === "") complete = false;
-    return rendered;
+    return filter === "pr" ? shortenPrs(rendered) : rendered;
   });
   return complete ? text : null;
 }

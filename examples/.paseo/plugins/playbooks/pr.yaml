@@ -1,7 +1,12 @@
 title: Pull request
 description: Investigate a request, implement it, open a PR and babysit it until it is green.
+# Opt in when the tier lists alternates and quota pacing is enabled.
+pacing: { on_hold: fallback }
 manager:
   prompt: Before you accept the implement step, check that its PR exists and targets the base branch.
+
+groups:
+  - { id: build, title: Build and check, steps: [implement, review, local_qa] }
 
 inputs:
   request:

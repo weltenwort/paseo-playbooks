@@ -1,5 +1,6 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { invalidateDisplayCache } from "./display-cache";
 import { hasOwnPlaybooks, loadSidekick, PLAYBOOKS_DIRS } from "./loader";
 import { SIDEKICK_STARTER_FILES } from "./sidekick";
 import { UserError } from "./runtime";
@@ -42,7 +43,7 @@ Return what you changed in the \`changes\` output.
  * relative to the workspace. Never overwrites: a file that already exists is an error.
  */
 export async function createStarter(workspaceDir: string): Promise<string[]> {
-  // External repositories do not count: the starter goes in the workspace's own folder.
+  // Only the workspace's own files count: the @global library and external repositories must not block scaffolding a project.
   if (await hasOwnPlaybooks(workspaceDir)) throw new UserError("this workspace already has playbooks");
   const root = PLAYBOOKS_DIRS[0];
   const created: string[] = [];
@@ -56,6 +57,7 @@ export async function createStarter(workspaceDir: string): Promise<string[]> {
       throw error;
     }
     created.push(`${root}/${name}`);
+    invalidateDisplayCache();
   }
   return created;
 }
@@ -85,6 +87,7 @@ export async function createSidekickStarter(projectDir: string): Promise<string[
       throw error;
     }
     created.push(`${root}/${name}`);
+    invalidateDisplayCache();
   }
   return created;
 }

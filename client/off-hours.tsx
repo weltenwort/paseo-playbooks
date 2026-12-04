@@ -6,6 +6,7 @@ import { describeDays, describeRanges, weeklyClosedRows } from "../shared/closed
 import { quotaLimitationRpc } from "../shared/contracts";
 import type { QuotaLimitation } from "../shared/quota-limitation";
 import { messages } from "./i18n";
+import { LimitSwitch } from "./limit-switch";
 import { dayKind, HOUR_TICKS, openSegments, offHoursRows, rowState, whenLabel, type OffHoursRow, type OffHoursSchedule } from "./off-hours-rows";
 import { SERIES_DARK, SERIES_LIGHT } from "./analytics-chart";
 import { isDarkTheme, semanticColor } from "./semantic-colors";
@@ -49,7 +50,7 @@ export function OffHoursView(props: { theme: Theme; workspaces: ReadonlyArray<{ 
       {data && rows.length > 0 ? (
         <View style={{ gap: SPACE.block, borderRadius: 10, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, padding: 16 }}>
           {rows.map((row, index) => (
-            <ProjectRowView key={row.projectId} theme={theme} row={row} nowIso={data.now} first={index === 0} />
+            <ProjectRowView key={row.projectId} theme={theme} row={row} nowIso={data.now} first={index === 0} onChanged={load} />
           ))}
         </View>
       ) : null}
@@ -58,19 +59,20 @@ export function OffHoursView(props: { theme: Theme; workspaces: ReadonlyArray<{ 
   );
 }
 
-function ProjectRowView(props: { theme: Theme; row: OffHoursRow; nowIso: string; first: boolean }) {
-  const { theme, row, nowIso, first } = props;
+function ProjectRowView(props: { theme: Theme; row: OffHoursRow; nowIso: string; first: boolean; onChanged: () => void }) {
+  const { theme, row, nowIso, first, onChanged } = props;
   const { t, locale } = useTranslation(messages);
   const [open, setOpen] = useState(false);
   const muted = theme.colors.foregroundMuted;
   const state = rowState(row);
-  const closed = state?.now?.closed === true;
+  const closed = state?.now?.closed === true && !row.disabled;
   let summary = t("offHours.sum.none");
   if (state?.now) {
     const at = state.now.changeAt ? whenLabel(state.now.changeAt, nowIso, state.timezone, locale) : null;
     summary = closed ? (at ? t("offHours.sum.closedOpens", { when: at }) : t("offHours.sum.closed")) : at ? t("offHours.sum.openCloses", { when: at }) : t("offHours.sum.open");
   } else if (state) summary = t("offHours.sum.configured");
   if (row.schedules.length > 1) summary = `${summary} · ${t("offHours.sum.more", { count: row.schedules.length - 1 })}`;
+  if (row.disabled) summary = `${t("limitSwitch.offTag")} · ${summary}`;
   const dot = closed ? semanticColor(theme, "paused") : muted;
   return (
     <View style={{ ...(first ? {} : { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: SPACE.block + 2, marginTop: 2 }) }}>
@@ -80,10 +82,11 @@ function ProjectRowView(props: { theme: Theme; row: OffHoursRow; nowIso: string;
           <Text style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{row.label}</Text>
           <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={muted} />
         </View>
-        <Text style={{ color: closed ? semanticColor(theme, "paused") : state ? theme.colors.foreground : muted, ...TEXT.body }}>{summary}</Text>
+        <Text style={{ color: closed || row.disabled ? semanticColor(theme, "paused") : state ? theme.colors.foreground : muted, ...TEXT.body }}>{summary}</Text>
       </Pressable>
       {open ? (
         <View style={{ gap: SPACE.provider, paddingTop: SPACE.provider, marginTop: SPACE.block, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+          <LimitSwitch theme={theme} projectId={row.projectId} kind="offHours" off={row.disabled} onChanged={onChanged} />
           {row.schedules.length === 0 ? (
             <View style={{ gap: 4, maxWidth: DETAIL_MAX_WIDTH }}>
               <Text style={{ color: theme.colors.foreground, fontSize: 13 }}>{t("offHours.empty")}</Text>

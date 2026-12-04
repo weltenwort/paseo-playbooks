@@ -16,7 +16,8 @@ export function PanelHeader(props: { theme: Theme; compact: boolean; actions?: R
   const { t } = useTranslation(messages);
   const pad = headerPad(props.compact);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: HEADER.tileGap, rowGap: 8, paddingLeft: pad, paddingRight: pad, paddingTop: pad }}>
+    // The header menu can extend over the tabs and their divider.
+    <View style={{ zIndex: 50, flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: HEADER.tileGap, rowGap: 8, paddingLeft: pad, paddingRight: pad, paddingTop: pad }}>
       <View
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
@@ -37,7 +38,7 @@ export function PanelHeader(props: { theme: Theme; compact: boolean; actions?: R
           // Wide: the buttons, then the summary below them with a gap, in a column as tall as the tile (the summary overflows
           // it, into the gap above the tabs) that never shrinks, so nothing is cut off and the tabs do not move.
           <View style={{ alignSelf: "center", alignItems: "flex-end", flexShrink: 0, height: summaryLayout().columnHeight }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, height: BUTTONS_HEIGHT, transform: [{ translateY: -BUTTONS_LIFT }] }}>{props.actions}</View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, height: BUTTONS_HEIGHT, zIndex: 1, transform: [{ translateY: -BUTTONS_LIFT }] }}>{props.actions}</View>
             <View style={{ flexShrink: 0, marginTop: summaryLayout().groupMarginTop }}>{props.summary}</View>
           </View>
         )
