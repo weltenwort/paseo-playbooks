@@ -30,8 +30,8 @@ legacy location: it is still read, as part of the default repository, but move i
 │   └── reviewer/
 │       ├── role.yaml          # title, readonly, agent
 │       └── instructions.md    # the role's system prompt (required, non-empty)
-├── sidekick/                  # optional: this project's Sidekick (see "The Sidekick")
-│   ├── sidekick.yaml          # project_playbooks_manager: { provider, model, mode, thinking, watch }
+├── project_manager/                  # optional: this project's Project Playbooks Manager (see "The Project Playbooks Manager")
+│   ├── project_manager.yaml          # project_playbooks_manager: { provider, model, mode, thinking, watch }
 │   └── instructions.md        # repo-specific instructions added to its built-in rules
 └── scripts/
     └── wait-pr-merged.sh      # optional: executables for script steps
@@ -48,7 +48,7 @@ legacy location: it is still read, as part of the default repository, but move i
   its profile. A bare id shared by two repositories is ambiguous: use `default:deploy` or `louis:deploy`.
 - **External repositories**: a folder outside the projects (typically a git clone of the user's own
   catalog) with this same layout at its root: playbook files, `roles/`, `defaults/`, `scripts/` and an optional
-  `sidekick/`. The user registers it in the plugin's user config (`repositories: { mine: { path: ~/src/my-playbooks } }`,
+  `project_manager/`. The user registers it in the plugin's user config (`repositories: { mine: { path: ~/src/my-playbooks } }`,
   or the Profiles tab), and it is then active in every project on that host. Its playbooks are `<id>:<playbook>`
   (`mine:deploy`) and resolve roles and sub-playbooks only inside it. To change one, edit and commit in that
   repository's checkout, not in the project; `validate_playbooks { path: <that checkout> }` validates it alone.
@@ -60,28 +60,28 @@ legacy location: it is still read, as part of the default repository, but move i
 ## Project Playbooks Manager
 
 Use the Playbooks dropdown to open a project's coordinator. On first use, Paseo creates a foreground
-workspace and starts the manager with the Sidekick coordinator prompt. The manager watches the project's
+workspace and starts the manager with the Project Playbooks Manager coordinator prompt. The manager watches the project's
 runs and asks subagents to propose playbook changes in pull requests.
 
-Use the optional `sidekick/sidekick.yaml` and `sidekick/instructions.md` files to configure the manager
-and append repository instructions. Use `project_playbooks_manager:` in new YAML. Existing `sidekick:`
+Use the optional `project_manager/project_manager.yaml` and `project_manager/instructions.md` files to configure the manager
+and append repository instructions. Use `project_playbooks_manager:` in new YAML. Existing `project_manager:`
 blocks work with the same options. Projects without configuration use the built-in defaults.
 
-A Sidekick may also live in `profiles/<id>/sidekick/`. Only active profiles participate; the first
+A Project Playbooks Manager may also live in `profiles/<id>/project_manager/`. Only active profiles participate; the first
 alphabetically wins, ahead of the top-level folder, with warnings for ignored folders. Last comes the first
-external repository (config order) with a `sidekick/` folder: it is used only when the project has none. Use
+external repository (config order) with a `project_manager/` folder: it is used only when the project has none. Use
 `project_playbooks_manager: { tier: worker, subagents: { tier: worker } }` to resolve targets from the containing
 repository/profile's `defaults/main.yaml`. Multi-entry tiers cannot have inline agent overrides.
-Profile `agent_rules` apply to the Sidekick and its subagent briefs. The Sidekick skips targets at
+Profile `agent_rules` apply to the Project Playbooks Manager and its subagent briefs. The Project Playbooks Manager skips targets at
 the configured provider usage threshold and, on quota failure, moves through its tier followed by
 `providers.fallback`, preserving its saved ledger and archiving the old agent first. Exhaustion is
 remembered for `providers.exhausted_for` until plugin reload. Restarts and compaction replacements
 use the same selection. When every target is exhausted, the failed agent remains visible without
-an automatic retry. Subagent fallback is instructed through the Sidekick's prompt; the plugin does
+an automatic retry. Subagent fallback is instructed through the Project Playbooks Manager's prompt; the plugin does
 not automatically replace those subagents.
 
 ```yaml
-# sidekick/sidekick.yaml (all fields optional)
+# project_manager/project_manager.yaml (all fields optional)
 project_playbooks_manager:
   model: claude-opus-5-5        # provider, model, mode, thinking: as an agent block
   watch: [gate.escalated, run.failed, run.manager_lost, step.waiting_manager_stuck, manager.question_pending, run.held, run.released]   # event types or globs, for this project's runs
@@ -90,15 +90,15 @@ project_playbooks_manager:
   runs: { max_concurrent: 5, confirm_bulk: true }   # rules for the runs it starts; max_concurrent unset means unlimited, confirm_bulk defaults to false
 ```
 
-`sidekick.subagents.archive_workspace` / `archive_after`: a subagent the Sidekick created in its own new hidden worktree
-workspace is archived, with that workspace, `archive_after` (default 10m, at most 24h) after the Sidekick was told it finished,
-only if the workspace is not the project's root checkout, a run's or the Sidekick's own workspace, holds no other agent,
+`project_manager.subagents.archive_workspace` / `archive_after`: a subagent the Project Playbooks Manager created in its own new hidden worktree
+workspace is archived, with that workspace, `archive_after` (default 10m, at most 24h) after the Project Playbooks Manager was told it finished,
+only if the workspace is not the project's root checkout, a run's or the Project Playbooks Manager's own workspace, holds no other agent,
 nothing runs, and there are no uncommitted changes (unpushed commits do not keep it) (otherwise it is kept and the reason logged; the
-pending archives survive a restart). The Sidekick creates that workspace with `create_workspace` (isolation worktree,
+pending archives survive a restart). The Project Playbooks Manager creates that workspace with `create_workspace` (isolation worktree,
 background true) and never calls `create_agent` without a `workspaceId`.
 
-`sidekick.runs` is enforced by its prompt only, not by the plugin. Its prompt also forbids it to edit files or run
-commands itself: it sends subagents for that work. `sidekick/instructions.md` holds the repository's rules for it;
+`project_manager.runs` is enforced by its prompt only, not by the plugin. Its prompt also forbids it to edit files or run
+commands itself: it sends subagents for that work. `project_manager/instructions.md` holds the repository's rules for it;
 they add to its built-in rules and never replace them. `validate_playbooks` reports errors in both files.
 
 ## defaults/main.yaml
@@ -608,7 +608,7 @@ workspace** with its own Playbook Manager, keeps at most `max_active` going, and
 - A manager that wants more runs in its own workspace: give its playbook `isolation: worktree`, and `start_playbook` it with
   no `newWorkspace` (or `false`): an isolated run starts in the caller's workspace (or `workspaceId`), a playbook without
   isolation always in a new one (`newWorkspace: false` is refused for it). `newWorkspace: true` forces a new workspace.
-  A Sidekick always gets a new workspace unless it passes `workspaceId` of an existing one.
+  A Project Playbooks Manager always gets a new workspace unless it passes `workspaceId` of an existing one.
 - `start_playbook` is idempotent: same playbook + identical inputs (canonical JSON, defaults applied) as a still-active or still-starting run returns that run (`reused: true`) instead of a second one; `allow_duplicate: true` overrides; `request_id` (caller's key, 10 min) makes a retry return the first call's outcome. After a tool timeout the run was probably created: `list_runs` before retrying.
 - `start_playbook` takes `priority` (quota queue order) and a `quota` block: `quota: { exempt: true }` starts a run that is not subject
 - `reset_burn_rate { playbook?, step?, all? }` is a HARD reset of the learned burn rate: it deletes learned data, and the runs are not paced by cost until it is measured again (held runs are released at once). Give exactly one of `playbook` (all its learned rows and step durations), `playbook` + `step` (only that step's duration) or `all: true` (every playbook). Idempotent; emits `quota.burn_rate_reset` per playbook with who did it. Use it when a playbook or step changed so much that the history misleads the pacing, not as a routine.
@@ -1187,22 +1187,22 @@ on:
 ```
 
 - `by: human` (the default): the manager asks the human in chat and relays the answer, or the
-  human decides in the panel. An agent that talks to the human and belongs to no run (the Sidekick, a coordinator) can
+  human decides in the panel. An agent that talks to the human and belongs to no run (the Project Playbooks Manager, a coordinator) can
   also relay the human's own answer with `resume_gate { runId, gateId, choice, comment }`: the
   comment is required and carries the human's verbatim answer, and it is used only with the
   human's answer given through the question tool (or a documented standing answer), never on
   another agent's say-so. It is refused for a run's manager, step, gate or after-task agents and
   anything they started (a run cannot approve its own gate), for a gate that is not open, a choice
-  the gate lacks, and an empty comment; a Sidekick is held to its project. Recorded as `decidedBy:
+  the gate lacks, and an empty comment; a Project Playbooks Manager is held to its project. Recorded as `decidedBy:
   "agent <name> on behalf of the human"`, so `gate.decided` shows it; no new field. Turn it off
-  with `gates: { on_behalf: deny }` in `defaults/main.yaml`. No Sidekick is needed.
+  with `gates: { on_behalf: deny }` in `defaults/main.yaml`. No Project Playbooks Manager is needed.
   A human who reviewed a gate but will not decide now can **defer** it (panel "Defer…", or `defer_gate { runId,
   gateId, reason, condition, remindAt? }` for the same kind of caller, at the human's request): it moves from Needs you to
   Waiting with a required reason and a condition, stays open and decidable by the same rules, and never counts as an answer.
   Conditions `date`, `run_ended` (another run of the project) and `gate_decided` (another gate of the project) are tracked
   from run state (they return the gate to review and emit `gate.returned`); `manual` is not tracked (a PR merge, a reply):
   say so, and bring it back with `return_gate` or let `remindAt` do it. Do not guess a condition from chat.
-  Without being asked, a Sidekick may defer a *routine* gate that plainly cannot be decided yet (`initiative: "agent"`:
+  Without being asked, a Project Playbooks Manager may defer a *routine* gate that plainly cannot be decided yet (`initiative: "agent"`:
   best tracked condition from run data, else `manual` with a note and `remindAt`; recorded as "on its own judgment", never as the
   human's request) and must tell the human afterwards. Secrets, credentials, IAM, auth or permissions, data loss, billing and
   production go/no-go gates stay in Needs you unless the human explicitly defers them.
@@ -1326,7 +1326,7 @@ When the manager asks the human a question in its conversation (AskUserQuestion)
 `manager_question` on step `manager`, so it shows under "Needs you" in the panel and in `list_gates` like any human gate
 (`gate.opened` / `gate.decided` fire, the run is `waiting_gate`). Choices: `option-1`, `option-2`, ... (the question's options, in
 order), `other` (needs the typed answer as `comment`); a question with no options has the single choice `answered` (comment
-required). Decide it in the panel or with `resume_gate` (a Sidekick relays the human's words); the plugin delivers the answer to
+required). Decide it in the panel or with `resume_gate` (a Project Playbooks Manager relays the human's words); the plugin delivers the answer to
 the manager's pending question, and the manager's turn goes on. A manager cannot decide it (it asked the question). If the human
 answers in the manager's conversation, or the request disappears, the gate closes as `dismissed`. A request with several questions
 or a multi-select has no choices: tell the human to answer in the manager's conversation. A question the manager asks for a
@@ -1447,15 +1447,15 @@ mean duration of its last `runs` (default 10, at least 3) completed runs of the 
   2x, 4x ..., at most every `max_interval`; never while the manager runs a turn or has a question or permission request
   open, or while a gate of the run is held by a human or a role). If you are that manager: complete_step it, or route it
   (nudge_step). After the second prompt without progress `subscribe_events` type `step.waiting_manager_stuck` fires; a
-  manager question open for `after` fires `manager.question_pending` (once per episode each; both are in the Sidekick's default `watch`).
+  manager question open for `after` fires `manager.question_pending` (once per episode each; both are in the Project Playbooks Manager's default `watch`).
 - The warden (`warden: { enabled: false, interval: 15m, cooldown: 1h, checks: { stale_definition: { after: 12h, action: report }, manager_blocked: { action: report }, loops: { above: 5, action: report }, slow: { action: report }, gate_open: { after: 30m, action: report } } }`
   in `defaults/main.yaml` or a playbook; a playbook's own fields win): **off by default**, nothing runs without `enabled: true`. One periodic,
   deterministic pass (no LLM, no prompt to a run's agent). `action`: `report` or `none` (off for that check); `stale_definition` also
   `refresh_scripts` (isolated runs only, once per finding) and only fires once the run's pinned definition is `after` old (default `12h`; a workspace-checkout definition is reported at once). Findings are in `get_run`'s `warden` list (check, subject, detail, since, reportedAt)
   and in the panel; `warden.finding` (`subscribe_events`, scoped) is emitted for `stale_definition`, `manager_blocked` and `loops`; `slow` and
-  `gate_open` reuse `step.slow` and `gate.stale`. A finding is reported once, again after `cooldown` if still true. The Sidekick gets one
+  `gate_open` reuse `step.slow` and `gate.stale`. A finding is reported once, again after `cooldown` if still true. The Project Playbooks Manager gets one
   "[playbooks] The warden found ..." message per pass with the new findings only. See `docs/adrs/2026-11-18-warden.md`.
-- PR checks (`warden.pr_checks`, `defaults/main.yaml` only, each check off unless its block is set; needs `warden.enabled` and a project with a Sidekick): every `interval` one `gh pr list` read of the open PRs finds a PR with none of `no_reviewer.required` requested (`pr_no_reviewer`), `conflicting` (`pr_conflicting`), no `review_bot` receipt for its head after `review_stale.after` (`pr_review_stale`), a `required_checks.names` entry not run on its head (`pr_required_checks`), changes requested by the bot with no `fix_step` running (`pr_review_findings`), no owning run (`pr_unowned`: the run's branch is the PR's head, or the PR URL is in its state) or a draft idle for `draft_idle.after` (`pr_draft_idle`). Each finding carries the run id (if any), the PR, the cause and a proposed action (text: the warden takes none) and reaches the Sidekick in the same summary, deduplicated the same way. See `docs/adrs/2026-11-20-warden-pr-checks.md`. Extensions (`docs/adrs/2026-11-20-warden-pr-checks-extended.md`): `repos: { names: [owner/repo], from_runs: true }` scans several repositories with `gh pr list --repo` (default: the project root's), ownership matched per repo; `required_checks: { from_ruleset: true, workflows: { check: workflow } }` adds the checks the base branch's ruleset requires (`gh api repos/<repo>/rules/branches/<base>`; an API error is logged and skipped) and names the workflow (`{workflow}`, `{repo}` in `dispatch`); `review_findings: { marker: { pattern, truthy } }` reads the bot's own marker (`pattern` has one capture, `truthy` matches the captured value when findings are open) instead of CHANGES_REQUESTED; `failed_run: { playbooks: [ids], within: 24h }` proposes a failed run (or failed step) of those playbooks with the run id, step and error (`run_failed`).
+- PR checks (`warden.pr_checks`, `defaults/main.yaml` only, each check off unless its block is set; needs `warden.enabled` and a project with a Project Playbooks Manager): every `interval` one `gh pr list` read of the open PRs finds a PR with none of `no_reviewer.required` requested (`pr_no_reviewer`), `conflicting` (`pr_conflicting`), no `review_bot` receipt for its head after `review_stale.after` (`pr_review_stale`), a `required_checks.names` entry not run on its head (`pr_required_checks`), changes requested by the bot with no `fix_step` running (`pr_review_findings`), no owning run (`pr_unowned`: the run's branch is the PR's head, or the PR URL is in its state) or a draft idle for `draft_idle.after` (`pr_draft_idle`). Each finding carries the run id (if any), the PR, the cause and a proposed action (text: the warden takes none) and reaches the Project Playbooks Manager in the same summary, deduplicated the same way. See `docs/adrs/2026-11-20-warden-pr-checks.md`. Extensions (`docs/adrs/2026-11-20-warden-pr-checks-extended.md`): `repos: { names: [owner/repo], from_runs: true }` scans several repositories with `gh pr list --repo` (default: the project root's), ownership matched per repo; `required_checks: { from_ruleset: true, workflows: { check: workflow } }` adds the checks the base branch's ruleset requires (`gh api repos/<repo>/rules/branches/<base>`; an API error is logged and skipped) and names the workflow (`{workflow}`, `{repo}` in `dispatch`); `review_findings: { marker: { pattern, truthy } }` reads the bot's own marker (`pattern` has one capture, `truthy` matches the captured value when findings are open) instead of CHANGES_REQUESTED; `failed_run: { playbooks: [ids], within: 24h }` proposes a failed run (or failed step) of those playbooks with the run id, step and error (`run_failed`).
 - `subscribe_events` with type `step.slow` (scoped, like the other step events): one message when a running step
   first goes past the threshold (measured every 30 s; not repeated, and not announced for steps already slow when the
   daemon restarts). A slow step is often stuck: read its agent with `read_agent_conversation` before nudging it.

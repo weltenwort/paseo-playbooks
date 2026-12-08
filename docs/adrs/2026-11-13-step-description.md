@@ -6,7 +6,7 @@ Accepted.
 
 ## Context
 
-A playbook has a `description` (Start form, `list_playbooks`), but a step only has a `title`. Someone who opens a step's sheet (for example "Wait for blocking PRs · Script") sees what it runs but not why the step exists or how it works, and the Sidekick or an LLM reading `get_run` cannot answer that either.
+A playbook has a `description` (Start form, `list_playbooks`), but a step only has a `title`. Someone who opens a step's sheet (for example "Wait for blocking PRs · Script") sees what it runs but not why the step exists or how it works, and the Project Playbooks Manager or an LLM reading `get_run` cannot answer that either.
 
 ## Decision
 

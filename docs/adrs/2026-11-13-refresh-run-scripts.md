@@ -18,7 +18,7 @@ write outputs, that the step definition pinned in the run does not declare (the 
 ## Decision
 
 - A new agent tool `refresh_scripts({ runId?, reason })`, defined with the common run tools (managers
-  and the Sidekick get it, like `cancel_run`; not a manager-only tool). `runId` defaults like
+  and the Project Playbooks Manager get it, like `cancel_run`; not a manager-only tool). `runId` defaults like
   `cancel_run`.
 - It fetches `origin/<base>` (the run's base branch) and copies the run's `<relDir>/scripts/` tree (only that tree) from
   it into `<data>/run-scripts/<runId>`, written aside and renamed into place. Script steps run

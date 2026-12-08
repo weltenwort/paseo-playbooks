@@ -31,7 +31,7 @@ import { useOverview, type OverviewStore } from "./overview-store";
 import { GETTING_STARTED_URL } from "./panel";
 import { PreReleaseFlag } from "./pre-release";
 import { ProfilesView } from "./profiles";
-import { ProjectManagerMenu } from "./project-manager-menu";
+import { ProjectManagerMenu } from "./project_manager-menu";
 import { defaultProject, projectTarget, projectsOf, runButtonState, runnablePlaybooks } from "./run-form";
 import { Button, GateActions } from "./sheet";
 import { messages } from "./i18n";

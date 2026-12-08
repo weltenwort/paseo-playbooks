@@ -82,7 +82,7 @@ export type ManagerWatch = z.infer<typeof ManagerWatchSchema>;
 
 /**
  * The warden (`warden`; ADR 2026-11-18-warden): one periodic, deterministic pass over the active runs. OFF unless
- * `enabled: true`: with no block it does nothing at all (no timer, scan, event, notice or Sidekick message).
+ * `enabled: true`: with no block it does nothing at all (no timer, scan, event, notice or ProjectPlaybooksManager message).
  */
 export const WARDEN_ACTIONS = ["report", "refresh_scripts", "none"] as const;
 export const WardenActionSchema = z.enum(WARDEN_ACTIONS);
@@ -987,7 +987,7 @@ export const RunStepSchema = z.object({
 export type RunStep = z.infer<typeof RunStepSchema>;
 
 /**
- * What a deferred gate waits for. `manual`: nothing is tracked, a human or the Sidekick brings it back (an optional `remindAt` only
+ * What a deferred gate waits for. `manual`: nothing is tracked, a human or the ProjectPlaybooksManager brings it back (an optional `remindAt` only
  * reminds). `date`: back at `at`. `run_ended`: back when another run `runId` is completed, failed or canceled.
  * `gate_decided`: back when gate `gateId` of run `runId` is decided. Only these are tracked by the plugin, from run state, never from chat.
  */
@@ -1010,7 +1010,7 @@ export const GateDeferralSchema = z.object({
   deferredBy: z.string(),
   /** Set when it came back to review; null while deferred. */
   returnedAt: z.string().nullable().default(null),
-  /** "human" (brought back by hand), "agent" (the Sidekick), or what tracked it: "date", "reminder", "run_ended", "gate_decided". */
+  /** "human" (brought back by hand), "agent" (the ProjectPlaybooksManager), or what tracked it: "date", "reminder", "run_ended", "gate_decided". */
   returnedBy: z.string().nullable().default(null),
   returnNote: z.string().nullable().default(null),
 });

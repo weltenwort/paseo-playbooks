@@ -7,7 +7,7 @@
 import { vi } from "vitest";
 
 vi.mock("../server/workspace-lookup", () => {
-  type Fake = { workspaces: { ref: (id: string) => { refresh: () => Promise<unknown> } } };
+  type Fake = { workspaces: { ref: (id: string) => { refresh: () => Promise<unknown> }; list?: () => Promise<{ entries: unknown[] }> } };
   let paseo: Fake | null = null;
   return {
     WORKSPACE_TTL_MS: 15_000,
@@ -21,6 +21,10 @@ vi.mock("../server/workspace-lookup", () => {
       async get(id: string) {
         await this.fetchAll();
         return ((await paseo!.workspaces.ref(id).refresh()) ?? null) as never;
+      }
+      async all() {
+        await this.fetchAll();
+        return (await paseo!.workspaces.list?.())?.entries ?? [];
       }
       invalidate() {}
     },

@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { Runtime, MANAGER_TOOL_NAMES } from "./runtime";
 import { RunStore } from "./store";
-import { SIDEKICK_PLUGIN_TOOLS } from "./sidekick";
+import { PROJECT_PLAYBOOKS_MANAGER_PLUGIN_TOOLS } from "./project_manager";
 import { managerTools, refreshText, runListing, runTools } from "./tools";
 
 const exec = promisify(execFile);
@@ -107,11 +107,11 @@ async function setup() {
 
 describe("refresh_scripts: tools", () => {
   const runtime = {} as Runtime;
-  it("is a common run tool, listed for managers and the Sidekick, and not a manager-only tool", () => {
+  it("is a common run tool, listed for managers and the ProjectPlaybooksManager, and not a manager-only tool", () => {
     expect(runTools(runtime).map((tool) => tool.name)).toContain("refresh_scripts");
     expect(managerTools(runtime).map((tool) => tool.name)).not.toContain("refresh_scripts");
     expect(MANAGER_TOOL_NAMES).toContain("refresh_scripts");
-    expect(SIDEKICK_PLUGIN_TOOLS).toContain("refresh_scripts");
+    expect(PROJECT_PLAYBOOKS_MANAGER_PLUGIN_TOOLS).toContain("refresh_scripts");
   });
 });
 

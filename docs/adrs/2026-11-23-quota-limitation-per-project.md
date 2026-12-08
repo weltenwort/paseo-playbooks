@@ -10,7 +10,7 @@ user config, then built-in). The tab showed only the user-level limits, so it sa
 
 ## Decision
 
-- `quota.limitation` takes `workspaces` (one `{ projectId, workspaceId }` per project, as `sidekick.list` does; the panel sends its
+- `quota.limitation` takes `workspaces` (one `{ projectId, workspaceId }` per project, as `project_manager.list` does; the panel sends its
   projects). For each project the server loads its playbooks and resolves the limits like a new run does, one set per distinct result
   among them (a profile's defaults can differ from the default repository's; the repositories of each set are named when there are several).
 - The tab opens with a card per project: pacing on or off, usable percent, step cap, run cap. The global top card (one pacing flag,

@@ -147,7 +147,7 @@ describe("PR checks", () => {
     const first = await runOf(dir, "run_1", "feature");
     mutate?.(first);
     await store.create(first);
-    await writeFile(path.join(dir, "sidekick.json"), JSON.stringify({ p: { workspaceId: "ws-sk", agentId: "sk" } }));
+    await writeFile(path.join(dir, "project_manager.json"), JSON.stringify({ p: { workspaceId: "ws-sk", agentId: "sk" } }));
     const sent: string[] = [];
     const ref = (agentId: string) => ({ refresh: async () => ({ agent: { id: agentId, status: "idle", provider: "claude", model: null, archivedAt: null, pendingPermissions: [] } }), send: async (text: string) => void sent.push(text), timeline: { refetch: async () => ({ entries: [] }) } });
     const list = vi.fn(async () => prs);

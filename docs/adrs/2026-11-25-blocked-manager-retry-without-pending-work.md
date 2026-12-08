@@ -25,7 +25,7 @@ for hours after the quota returned. The warden's `stalled` finding only said "th
   usage window, over the manager's chain; `unknown` when neither is known) and the exhausted providers.
 - The unblock time's hour is part of the finding's signature: the finding is reported once per stall
   episode and again when the unblock time moves by an hour or more (or becomes known). It reaches the
-  project's Sidekick through the warden summary, subscribers through `warden.finding`, and the run's detail
+  project's Project Playbooks Manager through the warden summary, subscribers through `warden.finding`, and the run's detail
   in the panel, as every warden finding does; no new channel.
 
 ## Consequences

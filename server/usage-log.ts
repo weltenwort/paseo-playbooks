@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
  * (the UTC month of the row), never rewritten. Only counters and identifiers go in: no prompt, message
  * or tool output. Decision: docs/adrs/2026-11-24-usage-log.md.
  */
-export type UsageRowKind = "step" | "decider" | "manager" | "sidekick" | "other";
+export type UsageRowKind = "step" | "decider" | "manager" | "project_manager" | "other";
 export type UsageRetry = "recheck" | "feedback" | "poll" | "interrupted";
 
 /** One agent turn. `delta` is what the turn added (see `usageDelta`); `contextUsed` is the context size after it. */

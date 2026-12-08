@@ -12,7 +12,7 @@ missing, and it flickered into the tab after the playbooks loaded.
 
 - This supersedes only the placement in that ADR (the rest of it, the form, `workspaceName`, stays Accepted). The button
   is removed from the workspace tab; its cards keep "Start in a new workspace" with the workspace name field.
-- The button sits in the overview header, next to Sidekick. It is shown when at least one project has a valid
+- The button sits in the overview header, next to Project Playbooks Manager. It is shown when at least one project has a valid
   non-singleton playbook, and disabled (not hidden) while the playbook lists load, so it does not appear late.
 - The overview spans projects, so the form gains a project dropdown above the playbook dropdown (projects with a
   runnable playbook). It is preselected to the selected project chip, or to the only candidate; with "All projects" and

@@ -40,7 +40,7 @@ function fakePaseo() {
   return { paseo: { agents: { ref, list: async () => ({ entries: [] }) } }, sent, status };
 }
 
-async function setup(warden: string, options: { sidekick?: boolean; runs?: number } = {}) {
+async function setup(warden: string, options: { project_manager?: boolean; runs?: number } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "warden-"));
   temps.push(dir);
   const root = path.join(dir, ".paseo/playbooks");
@@ -56,7 +56,7 @@ async function setup(warden: string, options: { sidekick?: boolean; runs?: numbe
     return run;
   };
   for (let i = 0; i < (options.runs ?? 1); i++) await store.create(mk(i === 0 ? "run_x" : `run_${i}`));
-  if (options.sidekick) await writeFile(path.join(dir, "sidekick.json"), JSON.stringify({ p: { workspaceId: "ws-sk", agentId: "sk" } }));
+  if (options.project_manager) await writeFile(path.join(dir, "project_manager.json"), JSON.stringify({ p: { workspaceId: "ws-sk", agentId: "sk" } }));
   const fake = fakePaseo();
   const runtime = new Runtime(store, { debounceMs: 0, dataDir: dir } as never);
   runtimes.push(runtime);
@@ -81,7 +81,7 @@ async function setup(warden: string, options: { sidekick?: boolean; runs?: numbe
   return { store, runtime, sent: fake.sent, status: fake.status, events, gate, look, spies, isolate, dir };
 }
 
-/** What the warden itself sent to an agent: nothing, except its one summary to a Sidekick. */
+/** What the warden itself sent to an agent: nothing, except its one summary to a ProjectPlaybooksManager. */
 const wardenSends = (sent: Array<{ agentId: string; text: string }>) => sent.filter((entry) => /warden/i.test(entry.text));
 
 const ON = (checks = "") => `warden: { enabled: true${checks ? `, checks: ${checks}` : ""} }`;
@@ -93,7 +93,7 @@ describe("the warden is off by default", () => {
 
   it("with no block, and with enabled: false, nothing happens: no finding, event, git read, agent read or message", async () => {
     for (const block of ["", "warden: { enabled: false }", "warden: { enabled: false, checks: { loops: { above: 1 } } }"]) {
-      const s = await setup(block, { sidekick: true });
+      const s = await setup(block, { project_manager: true });
       expect(s.store.get("run_x")!.playbook.warden.enabled).toBe(false);
       await s.isolate("old");
       await s.gate({ by: "manager" });
@@ -251,7 +251,7 @@ describe("actions", () => {
   });
 
   it("report does not refresh anything and never prompts an agent", async () => {
-    const s = await setup(ON("{ loops: { above: 1 } }"), { sidekick: false });
+    const s = await setup(ON("{ loops: { above: 1 } }"), { project_manager: false });
     await s.store.mutate("run_x", (run) => void (run.loops["a->b"] = 9));
     await s.look(0);
     expect(s.spies.refresh).not.toHaveBeenCalled();
@@ -304,11 +304,11 @@ describe("dedup and cooldown", () => {
   });
 });
 
-describe("the Sidekick summary", () => {
+describe("the ProjectPlaybooksManager summary", () => {
   const summaries = (sent: Array<{ agentId: string; text: string }>) => sent.filter((entry) => entry.agentId === "sk");
 
-  it("sends ONE summary per pass with only the new findings, none when nothing is new, none without a Sidekick", async () => {
-    const s = await setup(ON("{ loops: { above: 1 }, gate_open: { after: 10m } }"), { sidekick: true });
+  it("sends ONE summary per pass with only the new findings, none when nothing is new, none without a ProjectPlaybooksManager", async () => {
+    const s = await setup(ON("{ loops: { above: 1 }, gate_open: { after: 10m } }"), { project_manager: true });
     await s.gate({ by: "human" });
     await s.store.mutate("run_x", (run) => void (run.loops["a->b"] = 9));
     await s.look(20);
@@ -329,13 +329,13 @@ describe("the Sidekick summary", () => {
     expect(await none.events("warden.finding")).toHaveLength(1);
   });
 
-  it("holds the summary while the Sidekick is busy", async () => {
-    const s = await setup(ON("{ loops: { above: 1 } }"), { sidekick: true });
+  it("holds the summary while the ProjectPlaybooksManager is busy", async () => {
+    const s = await setup(ON("{ loops: { above: 1 } }"), { project_manager: true });
     s.status.sk = "running";
     await s.store.mutate("run_x", (run) => void (run.loops["a->b"] = 9));
     await s.look(0);
     expect(summaries(s.sent)).toHaveLength(0);
-    const held = (s.runtime as unknown as { sidekickHeld: Map<string, string[]> }).sidekickHeld;
+    const held = (s.runtime as unknown as { projectManagerHeld: Map<string, string[]> }).projectManagerHeld;
     expect(held.get("sk")?.[0]).toMatch(/warden found/);
   });
 });

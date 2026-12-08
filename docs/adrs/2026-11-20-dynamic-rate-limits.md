@@ -36,7 +36,7 @@ work costs.
    `rateNote` (in `get_run` and the run's menu) and the plugin logs it once per provider.
 7. **Hold data.** `rateHold` gains kind `headroom` and `estimatedCost`, `headroom`, `position` (1 = next) and `priority`; `run.held` carries them.
    Everything else of the earlier ADR stands: never interrupt a running step, the plugin resumes by itself, `run.held`/`run.released`,
-   "Continue anyway" (for quota and headroom holds), Sidekick and manager awareness.
+   "Continue anyway" (for quota and headroom holds), Project Playbooks Manager and manager awareness.
 
 ## Consequences
 

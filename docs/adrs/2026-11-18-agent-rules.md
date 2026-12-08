@@ -23,7 +23,7 @@ instructions; putting a rule in every role and every playbook is repetitive and 
   plugin writes, apart from the playbook's own prompt, which cannot override it: in step agents' system prompts after the command
   rule, in role deciders' system prompts after the role instructions, and for the manager after its instructions (in the
   `start_playbook` result, the takeover and singleton kickoffs). After-task agents are step agents; fan-out child managers are
-  managers of the child playbook, which has its own rules. The Sidekick is not a playbook agent and gets none.
+  managers of the child playbook, which has its own rules. The Project Playbooks Manager is not a playbook agent and gets none.
 - With no rules, every prompt is byte-identical to before.
 - Rules are rendered when an agent starts or restarts. A running agent keeps its prompt. Run details and `get_run` do not show them.
 

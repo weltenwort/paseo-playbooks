@@ -6,7 +6,7 @@ Accepted. Extends `2026-11-12-slow-step-warning.md` (which stays accepted: the r
 
 ## Context
 
-The slow-step warning was computed only in the client, so the Sidekick and other agents could not answer "which
+The slow-step warning was computed only in the client, so the Project Playbooks Manager and other agents could not answer "which
 steps are flagged as slower than usual?". The client's baseline is also limited to the runs it has loaded.
 
 ## Decision

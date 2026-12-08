@@ -105,7 +105,7 @@ async function setup() {
   run.gates.push({ id: "g1", stepId: "release", status: "pending", deciderAgentId: "dec", decider: { by: "role", role: "advisor" } } as never);
   await store.create(run);
   const readings: Record<string, Record<string, number>> = {};
-  const labels: Record<string, Record<string, string>> = { side: { "playbooks/sidekick": "true" } };
+  const labels: Record<string, Record<string, string>> = { side: { "playbooks/project_manager": "true" } };
   const ref = (agentId: string) => ({
     refresh: async () => ({ agent: { id: agentId, status: "idle", provider: "claude", model: "claude-haiku-5-5", title: "TITLE", labels: labels[agentId] ?? {}, archivedAt: null, lastUsage: readings[agentId] } }),
     send: async () => undefined,
@@ -126,7 +126,7 @@ const turnEnded = (runtime: Runtime, agentId: string) => (runtime as unknown as 
 const read = (input: number, cached: number, output: number, ctx: number) => ({ inputTokens: input, cachedInputTokens: cached, outputTokens: output, contextWindowUsedTokens: ctx });
 
 describe("the usage log of a runtime", () => {
-  it("writes a row per turn for a step, decider, manager, sidekick and other agent, with the tier, and no content", async () => {
+  it("writes a row per turn for a step, decider, manager, project_manager and other agent, with the tier, and no content", async () => {
     const { runtime, readings, rows } = await setup();
     for (const id of ["step-1", "dec", "m", "side", "free"]) readings[id] = read(10, 100, 5, 1234);
     for (const id of ["step-1", "dec", "m", "side", "free"]) await turnEnded(runtime, id);
@@ -135,7 +135,7 @@ describe("the usage log of a runtime", () => {
     expect(by["step-1"]).toMatchObject({ v: 1, kind: "step", runId: "run_x", playbook: "release", step: "release", attempt: 1, tier: "cheap", provider: "claude", model: "claude-haiku-5-5", turnSeq: 1, retry: null, costUsd: null, contextUsed: 1234, delta: { input: 10, cacheRead: 100, cacheWrite: null, output: 5 } });
     expect(by["dec"]).toMatchObject({ kind: "decider", step: "release", attempt: null, role: "advisor", tier: null });
     expect(by["m"]).toMatchObject({ kind: "manager", step: null, tier: "cheap", runId: "run_x" });
-    expect(by["side"]).toMatchObject({ kind: "sidekick", runId: null, playbook: null });
+    expect(by["side"]).toMatchObject({ kind: "project_manager", runId: null, playbook: null });
     expect(by["free"]).toMatchObject({ kind: "other", runId: null, role: null, tier: null });
     // Only counters and identifiers: an allowlist of keys, and none of the texts the fakes carry.
     const allowed = ["v", "ts", "agentId", "turnSeq", "runId", "playbook", "step", "attempt", "role", "tier", "provider", "model", "kind", "delta", "contextUsed", "costUsd", "retry"].sort();

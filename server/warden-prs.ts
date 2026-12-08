@@ -10,7 +10,7 @@ import { openAge, type ClosedHours } from "./closed-hours";
 
 /**
  * The warden's PR-level checks (ADR 2026-11-20-warden-pr-checks). Like the run checks they only detect: they propose an
- * action as text (for the Sidekick, which asks a human or acts through the tools it already has) and take none.
+ * action as text (for the ProjectPlaybooksManager, which asks a human or acts through the tools it already has) and take none.
  * Every login, pattern and command comes from `warden.pr_checks`; nothing provider-specific is built in.
  */
 

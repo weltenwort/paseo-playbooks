@@ -66,7 +66,7 @@ More: [the PR workflow](examples/.paseo/plugins/playbooks/pr.yaml),
 - **Outcome:** a declared result that routes to a permitted step. Loops are bounded.
 - **Gate:** an explicit decision point; a person decides it in the panel or in chat.
 - **Run:** durable state, history, outputs, workspaces and recovery data; a failed step can be restarted without replaying the rest.
-- **Project Playbooks Manager** opens a project’s coordinator conversation from the Playbooks screen. It watches runs and proposes workflow changes in pull requests. Configure it with `project_playbooks_manager:` in `sidekick/sidekick.yaml`. Existing `sidekick:` blocks still work.
+- **Project Playbooks Manager** opens a project’s coordinator conversation from the Playbooks screen. It watches runs and proposes workflow changes in pull requests. Configure it with `project_playbooks_manager:` in `project_manager/project_manager.yaml`. Existing `project_manager:` blocks still work.
 
 Set `background: true` inside a `fanout` block to hide item and refill workspaces from the sidebar. Descendant fan-outs inherit background visibility.
 
@@ -114,8 +114,8 @@ validation rules.
 - [Getting started](https://playbooks.paseo.lerenn.dev/getting-started.html)
 - [Format reference](https://playbooks.paseo.lerenn.dev/reference.html#playbook)
 - [How it works](https://playbooks.paseo.lerenn.dev/how-it-works.html)
-- [Project Playbooks Manager reference](https://playbooks.paseo.lerenn.dev/reference.html#sidekick)
-- [Detailed notes](docs/details.md): sidekick, known limits, rate limits, profiles, global playbooks, external repositories, release, permission requests
+- [Project Playbooks Manager reference](https://playbooks.paseo.lerenn.dev/reference.html#project_manager)
+- [Detailed notes](docs/details.md): project_manager, known limits, rate limits, profiles, global playbooks, external repositories, release, permission requests
 - [Design and decisions](docs/adrs/2026-11-02-design.md) (one ADR per significant decision in [docs/adrs](docs/adrs))
 
 ## Development

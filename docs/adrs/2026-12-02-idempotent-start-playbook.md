@@ -31,18 +31,18 @@ caller could not tell "refused" from "failed".
   `workspaceId` when known, `reused: true`, `reason: "same_inputs"`) and starts nothing. "Identical inputs"
   means equal canonical JSON (object keys sorted at every level) of the inputs after defaults are
   applied, for an active (not ended) run of the same playbook in the same project. Ended runs are
-  not reused. Applies to all three non-reserved paths (isolated in place, workspaceId or Sidekick,
+  not reused. Applies to all three non-reserved paths (isolated in place, workspaceId or Project Playbooks Manager,
   manager `newWorkspace: true`). The duplicate check runs before the concurrency check.
 - New parameters: `allow_duplicate: boolean` (start another run anyway) and `request_id: string`
   (1 to 200 chars). Within 10 minutes (memory, per calling agent) the same `request_id` returns the
   first call's outcome (waiting for it while it still runs), also with `allow_duplicate`; the same id with other
   arguments (playbook, inputs, workspace, name) is refused; a failed start forgets its id.
 - `forJob` and `replaces` keep the old behaviour: an identical active run is refused as an error on
-  the workspace/Sidekick path, and no check on the manager path, because the new run is attached to
+  the workspace/Project Playbooks Manager path, and no check on the manager path, because the new run is attached to
   something and returning another run would link the wrong one.
 - Singletons are unchanged (their pipeline run is already unique). Fan-out child starts are
   unchanged.
-- The tool description, the Sidekick and manager prompts, `docs/details.md`, the reference and the
+- The tool description, the Project Playbooks Manager and manager prompts, `docs/details.md`, the reference and the
   skill tell agents: after a timeout call `list_runs` before retrying; a retry is idempotent.
 
 ## Consequences

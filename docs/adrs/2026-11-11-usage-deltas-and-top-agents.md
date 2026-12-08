@@ -15,7 +15,7 @@ manager overhead of billions of cached tokens and tens of thousands of dollars, 
   restart or compaction, starts over); only the delta is added to the attempt, gate or run (`usageDelta`).
 - A ledger (`agent-usage.json`, `server/usage-ledger.ts`) keeps, per agent id, the last reading and the summed
   deltas, so the delta does not depend on the run. Every agent that ends a turn is in it, also those outside the
-  runs (the Sidekick, any other agent).
+  runs (the Project Playbooks Manager, any other agent).
 - `analytics` gains `topAgents`: the agents that spent the most, by cost (id, title, kind, role, model, turns,
   input / cached / output tokens, peak context, last turn), in the tool, the RPC and an Analytics "Top agents" table.
 

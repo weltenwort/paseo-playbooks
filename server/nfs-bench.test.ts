@@ -20,7 +20,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import { invalidateDisplayCache } from "./display-cache";
-import { loadPlaybooks, loadPlaybooksForDisplay, loadSidekick, loadSidekickForDisplay } from "./loader";
+import { loadPlaybooks, loadPlaybooksForDisplay, loadProjectPlaybooksManager, loadProjectPlaybooksManagerForDisplay } from "./loader";
 
 const PLAYBOOKS = ".paseo/plugins/playbooks";
 let dir = "";
@@ -51,9 +51,9 @@ async function fixture(root: string): Promise<void> {
       await writeFile(path.join(base, `play${p}.yaml`), `title: Playbook ${p}\nsteps:\n${steps.join("\n")}\n`);
     }
   }
-  await mkdir(path.join(root, PLAYBOOKS, "sidekick"), { recursive: true });
-  await writeFile(path.join(root, PLAYBOOKS, "sidekick", "sidekick.yaml"), "sidekick:\n  watch: [run.failed]\n");
-  await writeFile(path.join(root, PLAYBOOKS, "sidekick", "instructions.md"), "Be useful.\n");
+  await mkdir(path.join(root, PLAYBOOKS, "project_manager"), { recursive: true });
+  await writeFile(path.join(root, PLAYBOOKS, "project_manager", "project_manager.yaml"), "project_manager:\n  watch: [run.failed]\n");
+  await writeFile(path.join(root, PLAYBOOKS, "project_manager", "instructions.md"), "Be useful.\n");
 }
 
 async function measure<T>(fn: () => Promise<T>): Promise<{ ops: number; ms: number; value: T }> {
@@ -79,25 +79,25 @@ afterAll(async () => {
 describe(`fs cost with ${LATENCY_MS} ms per call`, () => {
   const options = { projectId: "p", activeProfiles: ["alpha", "beta", "gamma"] };
 
-  it("a playbook-list refresh and a Sidekick open", { timeout: 120_000 }, async () => {
+  it("a playbook-list refresh and a ProjectPlaybooksManager open", { timeout: 120_000 }, async () => {
     const list = await measure(() => loadPlaybooks(dir, options));
-    const sidekick = await measure(() => loadSidekick(dir, options));
+    const project_manager = await measure(() => loadProjectPlaybooksManager(dir, options));
     console.log(`[bench] playbook list (cold load): ${list.ops} fs calls, ${list.ms} ms`);
-    console.log(`[bench] Sidekick open (cold load): ${sidekick.ops} fs calls, ${sidekick.ms} ms`);
+    console.log(`[bench] ProjectPlaybooksManager open (cold load): ${project_manager.ops} fs calls, ${project_manager.ms} ms`);
     expect(list.value.entries.length).toBe(100);
     expect(list.value.entries.filter((entry) => entry.errors.length > 0)).toEqual([]);
-    expect(sidekick.value.configured).toBe(true);
+    expect(project_manager.value.configured).toBe(true);
   });
 
   it("the refresh after the first one reads nothing", { timeout: 120_000 }, async () => {
     invalidateDisplayCache();
     const first = await measure(() => loadPlaybooksForDisplay(dir, options));
     const again = await measure(() => loadPlaybooksForDisplay(dir, options));
-    const sidekickFirst = await measure(() => loadSidekickForDisplay(dir, options));
-    const sidekickAgain = await measure(() => loadSidekickForDisplay(dir, options));
+    const projectManagerFirst = await measure(() => loadProjectPlaybooksManagerForDisplay(dir, options));
+    const projectManagerAgain = await measure(() => loadProjectPlaybooksManagerForDisplay(dir, options));
     console.log(`[bench] playbook list: first ${first.ops} calls / ${first.ms} ms, next ${again.ops} calls / ${again.ms} ms`);
-    console.log(`[bench] Sidekick listing: first ${sidekickFirst.ops} calls / ${sidekickFirst.ms} ms, next ${sidekickAgain.ops} calls / ${sidekickAgain.ms} ms`);
+    console.log(`[bench] ProjectPlaybooksManager listing: first ${projectManagerFirst.ops} calls / ${projectManagerFirst.ms} ms, next ${projectManagerAgain.ops} calls / ${projectManagerAgain.ms} ms`);
     expect(again.ops).toBe(0);
-    expect(sidekickAgain.ops).toBe(0);
+    expect(projectManagerAgain.ops).toBe(0);
   });
 });

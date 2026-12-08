@@ -73,7 +73,7 @@ describe("resume_gate (Runtime.resumeGateOnBehalf)", () => {
       await mkdir(path.join(ctx.dir, ".paseo/plugins/playbooks/defaults"), { recursive: true });
       await writeFile(path.join(ctx.dir, ".paseo/plugins/playbooks/defaults/main.yaml"), defaults);
     }
-    const registry = (ctx.runtime as unknown as { sidekickRegistry: { findByAgent: (id: string) => Promise<unknown> } }).sidekickRegistry;
+    const registry = (ctx.runtime as unknown as { projectManagerRegistry: { findByAgent: (id: string) => Promise<unknown> } }).projectManagerRegistry;
     registry.findByAgent = async (id: string) => (id === "sk" ? { projectId: "p", record: {} } : id === "other-sk" ? { projectId: "q", record: {} } : null);
     const run = await ctx.runtime.startPlaybook(manager, "main", {});
     const gate = await ctx.runtime.requestGate("m", run.id, "approve", "Ship it?", "");
@@ -89,7 +89,7 @@ describe("resume_gate (Runtime.resumeGateOnBehalf)", () => {
     expect(sent.filter((entry) => entry.agentId === "m").map((entry) => entry.text).join("\n")).toMatch(/on behalf of the human via panel/);
   });
 
-  it("works for a Sidekick of the run's project", async () => {
+  it("works for a ProjectPlaybooksManager of the run's project", async () => {
     const { runtime, run, gate } = await open();
     expect((await runtime.resumeGateOnBehalf({ id: "sk", title: null, parentAgentId: null }, answer(run, gate))).gate.decidedBy).toBe("agent sk on behalf of the human");
   });
@@ -103,9 +103,9 @@ describe("resume_gate (Runtime.resumeGateOnBehalf)", () => {
     expect(store.get(run.id)!.gates[0]!.status).toBe("pending");
   });
 
-  it("refuses a Sidekick of another project", async () => {
+  it("refuses a ProjectPlaybooksManager of another project", async () => {
     const { runtime, run, gate } = await open();
-    await expect(runtime.resumeGateOnBehalf({ id: "other-sk", title: null, parentAgentId: null }, answer(run, gate))).rejects.toThrow(/not a run of this Sidekick's project/);
+    await expect(runtime.resumeGateOnBehalf({ id: "other-sk", title: null, parentAgentId: null }, answer(run, gate))).rejects.toThrow(/not a run of this ProjectPlaybooksManager's project/);
   });
 
   it("refuses a gate that is not open", async () => {

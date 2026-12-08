@@ -1,7 +1,8 @@
 import { cp, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPlaybooks } from "./loader";
 import { Runtime } from "./runtime";
 import { EVENT_AREAS, RunStore } from "./store";
@@ -23,11 +24,16 @@ function fakePaseo(dir: string, pipelineDir = dir) {
   const archivedWorkspaces: string[] = [];
   const sent: Array<{ agentId: string; text: string }> = [];
   const created: Array<{ title: string; source: unknown }> = [];
+  const listedAgents: Array<{ agent: { workspaceId: string; id?: string; status?: string; labels?: Record<string, string> } }> = [];
   const archived: string[] = [];
+  const unavailable = new Set<string>();
   let agents = 0;
   const ref = (agentId: string) => ({
     refresh: async () => ({ agent: { id: agentId, status: "idle", provider: "claude", model: null, archivedAt: null, pendingPermissions: [] } }),
-    send: async (text: string) => void sent.push({ agentId, text }),
+    send: async (text: string) => {
+      if (unavailable.has(agentId)) throw new Error("provider startup failed");
+      sent.push({ agentId, text });
+    },
     reload: async () => undefined,
     archive: async () => void archived.push(agentId),
   });
@@ -37,16 +43,24 @@ function fakePaseo(dir: string, pipelineDir = dir) {
   };
   const workspace = (id: string) => ({ id, projectId: "p", workspaceDirectory: id.startsWith("wt") ? pipelineDir : dir });
   const paseo = {
-    agents: { ref },
+    agents: { ref, list: async () => ({ entries: listedAgents, pageInfo: { nextCursor: null } }) },
     workspaces: {
-      ref: (id: string) => ({ refresh: async () => workspace(id), agents: { create: createAgent }, archive: async () => void archivedWorkspaces.push(id) }),
+      ref: (id: string) => ({
+        refresh: async () => ({ ...workspace(id), workspaceKind: "worktree" }),
+        agents: { create: async (options?: { labels?: Record<string, string> }) => {
+          const agent = await createAgent();
+          if (options?.labels?.["playbooks/launch-recovery"]) listedAgents.push({ agent: { workspaceId: id, id: agent.id, status: "idle", labels: options.labels } });
+          return agent;
+        } },
+        archive: async () => void archivedWorkspaces.push(id),
+      }),
       create: async (input: { title: string; source: unknown }) => {
         created.push(input);
         return { id: `wt${created.length}`, agents: { create: createAgent } };
       },
     },
   };
-  return { paseo, sent, created, archived, archivedWorkspaces };
+  return { paseo, sent, created, archived, archivedWorkspaces, listedAgents, unavailable };
 }
 
 const APPLY = `
@@ -128,6 +142,57 @@ async function decide(runtime: Runtime, store: RunStore, stage: string, decision
 function pipelineOf(store: RunStore) {
   return store.list().find((run) => run.playbook.singleton && run.batch === null)!;
 }
+
+describe("new-workspace launch base", () => {
+  it.each(["main", "release/stable"])("selects the fetched %s base before setup and never moves the worktree afterward", async (base) => {
+    const paths = await mkdtemp(path.join(tmpdir(), "playbook-launch-base-"));
+    temps.push(paths);
+    const worktree = path.join(paths, "worktree");
+    const { dir, runtime, paseo, store } = await setup({ "check.yaml": "steps:\n  - id: check\n    gate: { question: Ready? }\n" }, worktree);
+    const origin = path.join(paths, "origin");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-C", cwd, "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args], { encoding: "utf8" }).trim();
+    await mkdir(origin);
+    git(origin, "init", "-q", "-b", "main");
+    git(origin, "commit", "--allow-empty", "-qm", "root");
+    if (base !== "main") git(origin, "checkout", "-qb", base);
+    git(dir, "clone", "-q", "-b", base, origin, path.join(paths, "clone"));
+    // The test runner already has a project path. Give it the clone's Git metadata.
+    await cp(path.join(paths, "clone", ".git"), path.join(dir, ".git"), { recursive: true });
+    const stale = git(dir, "rev-parse", "HEAD");
+    git(origin, "commit", "--allow-empty", "-qm", "fetched before launch");
+    const expected = git(origin, "rev-parse", "HEAD");
+    let attemptedManagers = 0;
+    const manager = vi.fn(async () => {
+      attemptedManagers++;
+      expect(git(worktree, "rev-parse", "HEAD")).toBe(expected);
+      if (base === "main") throw new Error("setup gate refused manager launch");
+      return { id: "manager", send: async () => undefined };
+    });
+    const create = vi.spyOn(paseo.workspaces, "create").mockImplementation(async ({ source }) => {
+      const { refName, branchName } = source as { refName: string; branchName: string };
+      expect(refName).toBe(`refs/remotes/origin/${base}`);
+      expect(git(dir, "rev-parse", refName)).toBe(expected);
+      git(dir, "worktree", "add", "-qb", branchName, worktree, refName);
+      // The setup gate starts during creation. Origin moving afterward must not move this checkout.
+      expect(git(worktree, "rev-parse", "HEAD")).toBe(expected);
+      git(origin, "commit", "--allow-empty", "-qm", "published while setup runs");
+      return { id: "wt1", agents: { create: manager } };
+    });
+    const input = { workspaceId: "ws1", playbook: "check", inputs: {}, force: false };
+    if (base === "main") {
+      await expect(runtime.startFromPanel(input)).rejects.toThrow(/Launch run_[a-f0-9]{6} kept workspace wt1.*kickoff could not be confirmed/i);
+      await expect(runtime.startFromPanel(input)).resolves.toMatchObject({ status: "duplicate", workspaceId: "wt1" });
+      expect(store.list()).toHaveLength(0);
+    } else {
+      await expect(runtime.startFromPanel(input)).resolves.toMatchObject({ status: "started", managerAgentId: "manager" });
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(attemptedManagers).toBe(1);
+    expect(git(dir, "rev-parse", "HEAD")).toBe(stale);
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(expected);
+  });
+});
 
 describe("singleton pipelines: validation", () => {
   it("load stages from the top-level steps, and the hand-off's contract from the singleton", async () => {
@@ -238,6 +303,183 @@ steps:
     gate: { question: Next? }
 `;
 
+describe("standalone launch recovery", () => {
+  const runId = "run_c82566";
+  const input = { runId, workspaceId: "wt1", playbook: "recover", inputs: { pr_url: "1" } };
+  function initializeBranch(dir: string) {
+    execFileSync("git", ["init", "-q", "-b", "playbooks/recover-c82566"], { cwd: dir });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base", "--allow-empty"], { cwd: dir });
+  }
+  async function recoveryFixture() {
+    const body = "title: Recover\ninputs:\n  pr_url: { type: string, required: true }\nsteps:\n  - id: review\n    gate: { question: Ready? }\n";
+    return setup({ "recover.yaml": body });
+  }
+
+  it.each([true, false])("waits for the workspace before creating a dialog manager (ready: %s)", async (ready) => {
+    const { runtime, paseo } = await recoveryFixture();
+    const launch = { workspaceId: "ws1", playbook: input.playbook, inputs: input.inputs, force: false };
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    const dispatch = vi.fn(async () => ({ id: "manager", send: async () => undefined }));
+    const setMetadata = vi.fn(async (_patch: Record<string, unknown>) => {});
+    const kill = vi.fn(async () => {});
+    const ref = paseo.workspaces.ref;
+    vi.spyOn(paseo.workspaces, "ref").mockImplementation((id) => {
+      const original = ref(id);
+      if (id !== "wt1") return original;
+      return {
+        ...original,
+        setMetadata,
+        terminals: { create: async ({ args }: { args: string[] }) => ({
+          capture: async () => {
+            await wait;
+            if (!ready) throw new Error("workspace unavailable");
+            return { lines: [args.at(-1)] };
+          },
+          kill,
+        }) },
+      };
+    });
+    vi.spyOn(paseo.workspaces, "create").mockResolvedValue({ id: "wt1", agents: { create: dispatch } });
+    await expect(runtime.startFromDialog(launch)).resolves.toMatchObject({ status: "preparing", workspaceId: "wt1" });
+    expect(dispatch).not.toHaveBeenCalled();
+    await expect(runtime.startFromDialog(launch)).resolves.toMatchObject({ status: "duplicate" });
+    release();
+    const finalState = ready ? null : "preflight-failed";
+    await until(() => setMetadata.mock.calls.some(([patch]) => patch["playbooks.manager-startup"] === finalState));
+    expect(kill).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledTimes(ready ? 1 : 0);
+  });
+
+  it.each(["explicit recovery", "late kickoff"])("keeps an ambiguous manager kickoff across reload for %s", async (pathToRun) => {
+    const { dir, runtime, store, paseo, listedAgents, sent } = await recoveryFixture();
+    initializeBranch(dir);
+    const launch = { workspaceId: "ws1", playbook: input.playbook, inputs: input.inputs, force: false };
+    let recoveryMetadata: Record<string, unknown> | undefined;
+    let labels: Record<string, string> | undefined;
+    const dispatch = vi.fn(async (options?: { labels?: Record<string, string> }) => {
+      labels = options?.labels;
+      throw new Error("provider acknowledgement timed out");
+    });
+    const create = vi.spyOn(paseo.workspaces, "create").mockImplementation(async (request) => {
+      const typed = request as { metadata?: Record<string, unknown>; source: { branchName: string } };
+      recoveryMetadata = typed.metadata;
+      execFileSync("git", ["branch", "-m", typed.source.branchName], { cwd: dir });
+      return { id: "wt1", agents: { create: dispatch } };
+    });
+    const ref = paseo.workspaces.ref;
+    vi.spyOn(paseo.workspaces, "ref").mockImplementation((id) => {
+      const original = ref(id);
+      return id !== "wt1" ? original : {
+        ...original,
+        refresh: async () => ({ ...await original.refresh(), metadata: recoveryMetadata }),
+      };
+    });
+    await expect(runtime.startFromPanel(launch)).rejects.toThrow(/kickoff could not be confirmed/i);
+    const durableRunId = labels?.["playbooks/launch-recovery"];
+    expect(durableRunId).toMatch(/^run_[a-f0-9]{6}$/);
+    expect(store.list()).toHaveLength(0);
+
+    const reloaded = new Runtime(store, { autoStartAgents: false });
+    runtimes.push(reloaded);
+    await reloaded.attach(paseo as never);
+    await expect(reloaded.startFromPanel(launch)).rejects.toThrow(/saved manager kickoff/i);
+    const recovery = { ...input, runId: durableRunId! };
+    await expect(reloaded.recoverLaunch("ws1", { ...recovery, inputs: { pr_url: "2" } })).rejects.toThrow(/match the original manager kickoff/);
+    await expect(reloaded.recoverLaunch("ws1", recovery)).rejects.toThrow(/cannot create another manager or send the kickoff again/);
+    listedAgents.push({ agent: { workspaceId: "wt1", id: "retained-manager", status: "idle", labels } });
+    if (pathToRun === "explicit recovery") {
+      await expect(reloaded.recoverLaunch("ws1", recovery)).resolves.toMatchObject({ runId: durableRunId, managerAgentId: "retained-manager" });
+      expect(store.get(durableRunId!)).toMatchObject({ held: ["review"], pausedAt: expect.any(String) });
+    } else {
+      const agentRef = paseo.agents.ref;
+      vi.spyOn(paseo.agents, "ref").mockImplementation((id) => {
+        const original = agentRef(id);
+        return id !== "retained-manager" ? original : {
+          ...original,
+          refresh: async () => {
+            const status = await original.refresh();
+            return { agent: { ...status.agent, workspaceId: "wt1", labels } };
+          },
+        };
+      });
+      await expect(reloaded.startPlaybook({ id: "different-manager", cwd: dir, workspaceId: "wt1" }, recovery.playbook, recovery.inputs))
+        .rejects.toThrow(/must match this launch's saved kickoff/);
+      await expect(reloaded.startPlaybook({ id: "retained-manager", cwd: dir, workspaceId: "wt1" }, recovery.playbook, recovery.inputs))
+        .resolves.toMatchObject({ id: durableRunId, managerAgentId: "retained-manager" });
+    }
+    await expect(reloaded.recoverLaunch("ws1", recovery)).resolves.toMatchObject({ runId: durableRunId, reused: true });
+    expect(store.get(durableRunId!)).toMatchObject({ workspaceId: "wt1", managerAgentId: "retained-manager" });
+    expect(store.list()).toHaveLength(1);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("adopts the original branch after reload and persists exactly one manager", async () => {
+    const { dir, runtime, store, sent, created, listedAgents } = await recoveryFixture();
+    await expect(runtime.recoverLaunch("ws1", input)).rejects.toThrow(/must be on branch/);
+    initializeBranch(dir);
+
+    listedAgents.push({ agent: { workspaceId: "wt1" } });
+    await expect(runtime.recoverLaunch("ws1", input)).rejects.toThrow(/agent already exists/);
+    listedAgents.pop();
+
+    const pending = runtime.recoverLaunch("ws1", input);
+    await expect(runtime.recoverLaunch("ws1", input)).rejects.toThrow(/already in progress/);
+    await expect(runtime.startFromPanel({ workspaceId: "wt1", playbook: input.playbook, inputs: input.inputs, force: true, sameWorkspace: true })).rejects.toThrow(/recovery is in progress|already has an active run/);
+    await expect(pending).resolves.toMatchObject({ runId, workspaceId: "wt1", managerAgentId: "mgr1", reused: false });
+    await expect(runtime.recoverLaunch("ws1", input)).resolves.toMatchObject({ runId, managerAgentId: "mgr1", reused: true });
+    expect(store.get(runId)).toMatchObject({ id: runId, workspaceId: "wt1", managerAgentId: "mgr1", inputs: input.inputs });
+    const reloaded = new RunStore(path.join(dir, "runs"));
+    await reloaded.init();
+    expect(reloaded.get(runId)).toMatchObject({ managerAgentId: "mgr1", workspaceCreated: false });
+    expect(created).toHaveLength(0);
+    expect(sent.filter(({ agentId }) => agentId === "mgr1")).toHaveLength(1);
+  });
+
+  it("reuses the idle recovery manager after an injected write failure", async () => {
+    const { dir, runtime, store, paseo, listedAgents, archived, archivedWorkspaces } = await recoveryFixture();
+    initializeBranch(dir);
+    vi.spyOn(store, "create").mockRejectedValueOnce(new Error("storage unavailable"));
+    await expect(runtime.recoverLaunch("ws1", input)).rejects.toThrow(/retained manager mgr1.*storage unavailable/);
+    expect(store.get(runId)).toBeUndefined();
+    const reloaded = new Runtime(store, { autoStartAgents: false });
+    runtimes.push(reloaded);
+    await reloaded.attach(paseo as never);
+    await expect(reloaded.recoverLaunch("ws1", { ...input, inputs: { pr_url: "2" } })).rejects.toThrow(/cannot be reused/);
+    await expect(reloaded.recoverLaunch("ws1", input)).resolves.toMatchObject({ managerAgentId: "mgr1", reused: false });
+    expect(listedAgents.map(({ agent }) => agent.id)).toEqual(["mgr1"]);
+    expect(archived).toHaveLength(0);
+    expect(archivedWorkspaces).toHaveLength(0);
+  });
+
+  it("refuses recovery when the same playbook and inputs are active in another workspace", async () => {
+    const { dir, runtime, store, sent, created } = await recoveryFixture();
+    initializeBranch(dir);
+    const other = await runtime.startPlaybook({ id: "another-manager", workspaceId: "ws1", cwd: dir }, input.playbook, input.inputs);
+    await expect(runtime.recoverLaunch("ws1", input)).rejects.toThrow(/already active with the same inputs/);
+    expect(store.get(runId)).toBeUndefined();
+    expect(store.get(other.id)).toMatchObject({ managerAgentId: "another-manager" });
+    expect(sent).toHaveLength(0);
+    expect(created).toHaveLength(0);
+  });
+
+  it("retains the worktree and saved manager if provider startup fails after creation", async () => {
+    const { dir, runtime, archived, archivedWorkspaces, unavailable } = await recoveryFixture();
+    initializeBranch(dir);
+    unavailable.add("mgr1");
+    await expect(runtime.recoverLaunch("ws1", input)).rejects.toThrow(/provider startup failed/);
+    const reloaded = new RunStore(path.join(dir, "runs"));
+    await reloaded.init();
+    expect(reloaded.get(runId)).toMatchObject({ status: "canceled", workspaceId: "wt1", managerAgentId: "mgr1" });
+    await expect(runtime.recoverLaunch("ws1", input)).resolves.toMatchObject({ status: "canceled", managerAgentId: "mgr1", reused: true });
+    expect(archived).toHaveLength(0);
+    expect(archivedWorkspaces).toHaveLength(0);
+    expect(execFileSync("git", ["branch", "--show-current"], { cwd: dir, encoding: "utf8" }).trim()).toBe("playbooks/recover-c82566");
+  });
+});
+
 describe("singleton pipelines: a hand-off gives the task away", () => {
   it("have no outputs, refuse `on`, `outputs`, `wait` and reading its outputs, each with the new model", async () => {
     const { dir } = await setup({ "apply.yaml": APPLY, "forget.yaml": FORGET });
@@ -300,7 +542,7 @@ describe("singleton pipelines: a hand-off gives the task away", () => {
     await runtime.startPlaybookElsewhere({ workspaceId: dev.workspaceId, cwd: "/" }, "metaforget", { pr_url: "1" });
     expect(created.at(-1)).toMatchObject({ metadata: meta });
     await runtime.startPlaybookElsewhere({ workspaceId: dev.workspaceId, cwd: "/" }, "forget", { pr_url: "2" });
-    expect(created.at(-1)).not.toHaveProperty("metadata");
+    expect(created.at(-1)).toHaveProperty("metadata", { "playbooks.manager-kickoff": expect.any(Object) });
   });
   it("titles the new workspace with workspaceName (sanitized), never changing the branch, in start_playbook and the panel RPC", async () => {
     const { store, runtime, created } = await setup({ "apply.yaml": APPLY, "forget.yaml": FORGET });

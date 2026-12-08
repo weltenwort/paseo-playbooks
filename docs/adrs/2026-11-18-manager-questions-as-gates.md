@@ -9,7 +9,7 @@ Accepted
 A Playbook Manager that asks the human a question in its own conversation (AskUserQuestion) is blocked on it, yet the run has
 no gate for it: the main Playbooks panel shows no "Needs you" entry and `list_gates` is empty, so the human only finds it by
 opening the manager's conversation. `manager.question_pending` (ADR 2026-11-18-manager-waiting-watchdog) announces it to a
-Sidekick after a delay, but the panel stays blind. Tool permission requests of run agents already become `permission` gates under
+Project Playbooks Manager after a delay, but the panel stays blind. Tool permission requests of run agents already become `permission` gates under
 `permissions.on_request: escalate` (ADR 2026-11-17-permission-requests-policy); questions were left to the human on purpose
 (gate chat relies on them, ADR 2026-11-04-gate-question-in-chat).
 
@@ -32,11 +32,11 @@ Sidekick after a delay, but the panel stays blind. Tool permission requests of r
   `allow` and `updatedInput.answers` keyed by the question text. The first answer wins: if the conversation answered meanwhile the
   daemon refuses the second delivery (logged) and the resolved hook closes the gate as `dismissed`; a decided gate answers once.
 - History entries `manager_question_opened` and `manager_question_answered`. No setting: it only surfaces what is already
-  waiting; the Sidekick stays optional.
+  waiting; the Project Playbooks Manager stays optional.
 
 ## Consequences
 
-- The human sees and answers a manager's question from the panel, without opening the conversation; Sidekicks see it in `list_gates`.
+- The human sees and answers a manager's question from the panel, without opening the conversation; Project Playbooks Managers see it in `list_gates`.
 - A new gate kind and an optional gate field (older run files load). Consumers that switch on `kind` see `manager_question`
   (`gate.opened` payload kind included).
 - A pending question gate puts the run in `waiting_gate`, like a `permission` gate; the manager watchdog does not prompt a manager

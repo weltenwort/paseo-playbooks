@@ -1,16 +1,16 @@
-# Images and tables in the Sidekick and in gate bodies
+# Images and tables in the Project Playbooks Manager and in gate bodies
 
 Status: Accepted
 
-Answers issue #376. Complements `2026-11-11-sidekick-attachments.md` (the human sending files to the Sidekick).
+Answers issue #376. Complements `2026-11-11-project_manager-attachments.md` (the human sending files to the Project Playbooks Manager).
 
 ## Context
 
-The Sidekick, and the people deciding a gate, need to see a screenshot or a table, not read about it. The text
+The Project Playbooks Manager, and the people deciding a gate, need to see a screenshot or a table, not read about it. The text
 comes from sub-agents, so it is untrusted. What a plugin client can draw: React Native views (including `Image`),
 the host's `Markdown` (its handling of images and HTML is host-owned and not documented), and `DocumentFrame`,
 an isolated frame that takes only a local URL from a `PluginFile` — which a plugin receives only in a file panel,
-not in the Sidekick column or a gate card. There is no sandboxed surface for HTML, mermaid or charts there.
+not in the Project Playbooks Manager column or a gate card. There is no sandboxed surface for HTML, mermaid or charts there.
 
 ## Decision
 
@@ -18,8 +18,8 @@ not in the Sidekick column or a gate card. There is no sandboxed surface for HTM
   blocks drawn by `client/rich.tsx`; the rest goes to the host `Markdown`, defanged first: inline and
   reference-style images become text, raw HTML is escaped, links other than http(s)/mailto/relative lose their
   destination, fenced code is left alone.
-- Used for the Sidekick's replies and for a gate's summary and details (the gate body already is Markdown text).
-  The Sidekick learns the syntax from its system prompt, and `request_gate`'s `details` says it.
+- Used for the Project Playbooks Manager's replies and for a gate's summary and details (the gate body already is Markdown text).
+  The Project Playbooks Manager learns the syntax from its system prompt, and `request_gate`'s `details` says it.
 - Image sources, raster only (PNG, JPEG, GIF, WebP; never SVG), at most 5 MB, at most 8 images per text:
   - `data:image/…;base64,` drawn as is when within the size cap;
   - `https:` (no credentials in the URL): not fetched until the human presses a button, since a URL can carry

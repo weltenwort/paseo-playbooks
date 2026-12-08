@@ -79,9 +79,9 @@ export const setRepositoryRpc = defineRpc({
   output: z.object({ repositories: z.array(ExternalRepositorySchema), problems: z.array(z.string()).default([]) }),
 });
 
-/** The human restarts a project's Sidekick: the old agent is archived and a new one starts from its saved hand-off. */
-export const restartSidekickRpc = defineRpc({
-  name: "sidekick.restart",
+/** The human restarts a project's ProjectPlaybooksManager: the old agent is archived and a new one starts from its saved hand-off. */
+export const restartProjectPlaybooksManagerRpc = defineRpc({
+  name: "project_manager.restart",
   input: z.object({ workspaceId: z.string() }),
   output: z.object({ projectId: z.string(), workspaceId: z.string(), agentId: z.string(), created: z.boolean() }),
 });
@@ -152,6 +152,7 @@ export const startRun = defineRpc({
       /** The agent was busy: it receives the kickoff when its current turn ends. */
       queued: z.boolean().default(false),
     }),
+    z.object({ status: z.literal("preparing"), workspaceId: z.string(), runId: z.string() }),
     z.object({ status: z.literal("duplicate"), runId: z.string(), message: z.string() }),
   ]),
 });
@@ -362,29 +363,29 @@ export const quotaLimitationRpc = defineRpc({
   output: QuotaLimitationSchema,
 });
 
-/** One project of the Sidekick column: its Sidekick files, agent (if created) and active runs. */
-export const SidekickProjectSchema = z.object({
+/** One project of the ProjectPlaybooksManager column: its ProjectPlaybooksManager files, agent (if created) and active runs. */
+export const ProjectPlaybooksManagerProjectSchema = z.object({
   projectId: z.string(),
   /** A workspace of the project, to address it with. */
   workspaceId: z.string(),
   label: z.string(),
-  /** The project has a `sidekick/` folder in its playbooks folder. */
+  /** The project has a `project_manager/` folder in its playbooks folder. */
   configured: z.boolean(),
   errors: z.array(z.string()),
   agentId: z.string().nullable(),
   activeRuns: z.number(),
   /** Open gates of the project's runs that wait for a human (absent from an older plugin). */
   needYou: z.number().default(0),
-  /** The Sidekick's conversation is being compacted right now (absent from an older plugin). */
+  /** The ProjectPlaybooksManager's conversation is being compacted right now (absent from an older plugin). */
   compacting: z.boolean().default(false),
 });
-export type SidekickProject = z.infer<typeof SidekickProjectSchema>;
+export type ProjectPlaybooksManagerProject = z.infer<typeof ProjectPlaybooksManagerProjectSchema>;
 
-/** The given projects (each by one of its workspaces) with their Sidekick state. */
-export const listSidekicksRpc = defineRpc({
-  name: "sidekick.list",
+/** The given projects (each by one of its workspaces) with their ProjectPlaybooksManager state. */
+export const listProjectPlaybooksManagersRpc = defineRpc({
+  name: "project_manager.list",
   input: z.object({ workspaces: z.array(z.object({ projectId: z.string(), workspaceId: z.string() })) }),
-  output: z.object({ projects: z.array(SidekickProjectSchema) }),
+  output: z.object({ projects: z.array(ProjectPlaybooksManagerProjectSchema) }),
 });
 
 /** Conversation status for the project manager dropdown. */
@@ -406,23 +407,23 @@ export const openProjectManagerRpc = defineRpc({
   output: z.object({ projectId: z.string(), workspaceId: z.string(), agentId: z.string(), created: z.boolean() }),
 });
 
-/** Opens a project's Sidekick: creates its hidden workspace and agent on first use, and returns the agent to chat with. */
-export const openSidekickRpc = defineRpc({
-  name: "sidekick.open",
+/** Opens a project's ProjectPlaybooksManager: creates its hidden workspace and agent on first use, and returns the agent to chat with. */
+export const openProjectPlaybooksManagerRpc = defineRpc({
+  name: "project_manager.open",
   input: z.object({ workspaceId: z.string() }),
   output: z.object({ projectId: z.string(), workspaceId: z.string(), agentId: z.string(), created: z.boolean() }),
 });
 
-/** Writes the starter `sidekick/` files into the project of a workspace that has none. */
-export const createSidekickFilesRpc = defineRpc({
-  name: "sidekick.create-files",
+/** Writes the starter `project_manager/` files into the project of a workspace that has none. */
+export const createProjectPlaybooksManagerFilesRpc = defineRpc({
+  name: "project_manager.create-files",
   input: z.object({ workspaceId: z.string() }),
   output: z.object({ files: z.array(z.string()) }),
 });
 
-/** Saves a file pasted into the Sidekick chat on the host and returns its path (images go to the agent as image blocks instead). */
-export const saveSidekickAttachmentRpc = defineRpc({
-  name: "sidekick.save-attachment",
+/** Saves a file pasted into the ProjectPlaybooksManager chat on the host and returns its path (images go to the agent as image blocks instead). */
+export const saveProjectPlaybooksManagerAttachmentRpc = defineRpc({
+  name: "project_manager.save-attachment",
   input: z.object({ fileName: z.string().min(1), dataBase64: z.string().min(1) }),
   output: z.object({ path: z.string() }),
 });

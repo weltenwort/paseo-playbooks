@@ -29,8 +29,8 @@ not a manager that is idle while a report waits.
   at once.
 - Events (dotted names, like `step.slow`): `step.waiting_manager_stuck` after the SECOND prompt without progress, once per
   stuck episode (a new report re-arms it); `manager.question_pending` when the manager has had a question or permission request
-  open for `after`, once per episode (answering it re-arms it; not repeated, unlike prompts). Both are added to the Sidekick's
-  default `watch` and may be subscribed unscoped like `run.failed`. The Sidekick stays optional; core needs neither.
+  open for `after`, once per episode (answering it re-arms it; not repeated, unlike prompts). Both are added to the Project Playbooks Manager's
+  default `watch` and may be subscribed unscoped like `run.failed`. The Project Playbooks Manager stays optional; core needs neither.
 - The prompt is a plugin send like the manager wake-up: not a human message, no effect on silence or usage accounting.
 
 ## Consequences

@@ -1,5 +1,5 @@
 /**
- * Rich content in the Sidekick's replies and in gate card bodies: Markdown images and tables, from text that
+ * Rich content in the ProjectPlaybooksManager's replies and in gate card bodies: Markdown images and tables, from text that
  * sub-agents wrote and is therefore untrusted. Pure and deterministic: the client renders only what this module
  * lets through, and everything else becomes plain text. See docs/adrs/2026-12-01-rich-content.md.
  */

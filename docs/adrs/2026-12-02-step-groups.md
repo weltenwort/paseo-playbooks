@@ -9,7 +9,7 @@ Accepted
 A playbook with 20 or 30 steps (a babysit loop with its merge and rework steps, say) is unreadable as columns in the Runs
 panel and as nodes in the graph, and the only way to group steps today is to move them into a sub-playbook: a second file,
 inputs and outputs to wire, concurrency slots and loop-counter resets that the author did not ask for
-(ADR 2026-11-09-block-loop-reset). The request (approved through the Playbooks Sidekick) was optional "blocks" that group steps
+(ADR 2026-11-09-block-loop-reset). The request (approved through the Playbooks Project Playbooks Manager) was optional "blocks" that group steps
 without creating a playbook, presentation only.
 
 ## Decision

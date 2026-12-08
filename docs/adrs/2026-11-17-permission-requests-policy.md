@@ -22,7 +22,7 @@ questions; nothing answered a tool request. A fix per user (settings, hooks) wou
   pending permission still counts as busy for stale-session reloads.
 - Scope: an agent that belongs to an active run: manager, step and after-task agents, role deciders and gate chats, and any
   subagent of those (parent chain). Only `kind: tool` requests. Questions, plans and mode changes stay with the human (gate chat
-  relies on questions). Agents outside the runs (the Sidekick, a coordinator) are untouched.
+  relies on questions). Agents outside the runs (the Project Playbooks Manager, a coordinator) are untouched.
 - `authorize`: the plugin answers `allow`. `deny`: it answers `deny` with a message telling the agent to pick another way.
   `escalate`: a gate of the new kind `permission` opens on the run, a human gate like the others (`decider: human`,
   choices `allow` / `deny`, agent and command in its text; on the agent's step, or `manager`). It appears in the panel,

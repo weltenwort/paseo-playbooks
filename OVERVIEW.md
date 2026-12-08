@@ -67,7 +67,7 @@ steps:
 - **Every run on one screen**: a Playbooks entry in Paseo's left sidebar, badged with the
   gates waiting for you, lists the runs of all workspaces by playbook, each with its
   progress across the steps. Decide a gate from there without opening the workspace.
-- **Project Playbooks Manager** opens a native Paseo conversation from the Playbooks screen. The project manager watches runs and coordinates improvements to playbooks. Use the optional `sidekick/` folder to configure it.
+- **Project Playbooks Manager** opens a native Paseo conversation from the Playbooks screen. The project manager watches runs and coordinates improvements to playbooks. Use the optional `project_manager/` folder to configure it.
 
 ## Also
 

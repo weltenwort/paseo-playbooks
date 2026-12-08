@@ -78,13 +78,13 @@ export const OVERSIGHT_TYPES: EventTypeDef[] = [
   },
   {
     type: "gate.deferred",
-    description: "A human (or the Sidekick for them) deferred an open gate to Waiting: its reason and what it waits for. The gate stays open and decidable.",
+    description: "A human (or the ProjectPlaybooksManager for them) deferred an open gate to Waiting: its reason and what it waits for. The gate stays open and decidable.",
     payload: z.object({ ...runFields, gateId: z.string(), stepId: z.string(), kind: z.enum(["gate", "ask", "loop_limit", "admission", "permission", "manager_question"]), reason: z.string(), waitsFor: z.string(), tracked: z.boolean(), deferredBy: z.string() }),
     line: (event) => `- gate.deferred: ${gateLabel(String(event.payload.kind))} ${event.payload.gateId} at step ${event.payload.stepId} of ${runName(event.payload)} was deferred by ${event.payload.deferredBy}: ${event.payload.reason} ${event.payload.waitsFor}. Still open; not in Needs you until it returns.`,
   },
   {
     type: "gate.returned",
-    description: "A deferred gate is back in Needs you (a human or the Sidekick brought it back, or its tracked condition or reminder date came): returnedBy (human, agent, date, reminder, run_ended, gate_decided) and why.",
+    description: "A deferred gate is back in Needs you (a human or the ProjectPlaybooksManager brought it back, or its tracked condition or reminder date came): returnedBy (human, agent, date, reminder, run_ended, gate_decided) and why.",
     payload: z.object({ ...gateFields, reason: z.string(), returnedBy: z.string(), returnNote: z.string().nullable(), automatic: z.boolean() }),
     line: (event) => `- gate.returned: ${gateBody(event)} It is back to review (${event.payload.returnedBy}${event.payload.returnNote ? `: ${event.payload.returnNote}` : ""}); it was deferred because: ${event.payload.reason}. Tools: list_gates { runId: "${event.runId}" }, get_run { runId: "${event.runId}", view: "full" }.`,
   },

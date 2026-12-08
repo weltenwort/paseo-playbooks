@@ -18,7 +18,7 @@ function inside(root: string, target: string): boolean {
 }
 
 /**
- * Reads an image the Sidekick or a gate body points at, as a data URL. The path must be absolute, resolve (symlinks
+ * Reads an image the ProjectPlaybooksManager or a gate body points at, as a data URL. The path must be absolute, resolve (symlinks
  * followed) to a regular file under one of `roots`, have an image extension and image bytes, and fit the size cap.
  * Anything else throws; the message never reveals what exists outside the roots.
  */

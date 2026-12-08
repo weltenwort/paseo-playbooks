@@ -24,7 +24,7 @@ workspaces kept only for this reason.
   are lost for good; committed work stays in git objects and on the branch, so archiving loses nothing.
 - Unchanged: never the project's root checkout, never a workspace the run did not create, no running
   agent, no other active run in it, no agent that is not the run's.
-- Out of scope: the Sidekick subagent workspace archive (ADR 2026-11-18-sidekick-subagent-workspace-archive)
+- Out of scope: the Project Playbooks Manager subagent workspace archive (ADR 2026-11-18-project_manager-subagent-workspace-archive)
   keeps its unpushed check, and run worktree removal still keeps the *branch* that holds unpushed commits.
 
 ## Consequences

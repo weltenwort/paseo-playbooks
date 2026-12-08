@@ -3,7 +3,7 @@ import { access as fsAccess, readdir as fsReaddir, readFile as fsReadFile, stat 
 import type { Stats } from "node:fs";
 
 /**
- * The file system calls of the definition loaders (playbooks, Sidekick, user config). Every call goes through one place so that
+ * The file system calls of the definition loaders (playbooks, ProjectPlaybooksManager, user config). Every call goes through one place so that
  *  - a load can run inside a read scope (`withReadScope`): the same path read twice costs one call, and `prefetch` can warm the
  *    calls it knows it will need with bounded concurrency (on NFS each call is a round trip, and a load used to make them one by one);
  *  - a test can put a latency on every call and count them (`fsHooks`), see docs/adrs/2026-12-02-display-cache.md.

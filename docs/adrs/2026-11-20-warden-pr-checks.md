@@ -26,20 +26,20 @@ today, and everything about reviewers, bots and CI is specific to a team's provi
 - Data comes from the `gh` CLI (`gh pr list --state open --json ...`, run in the project root, with the user's own login): the plugin
   had no GitHub access to reuse. One read per project per `interval` (the warden's, default 15 min, at least 60 s). A failing `gh`
   is logged and the pass goes on; no token is stored by the plugin.
-- A pass covers projects that have a Sidekick (that is where findings go). A PR **belongs to a run** of the project when the run's
+- A pass covers projects that have a Project Playbooks Manager (that is where findings go). A PR **belongs to a run** of the project when the run's
   worktree or start branch is the PR's head branch, or the PR's URL appears in the run's step state; an active run wins, else the
   latest.
 - The checks only detect. Each finding carries the run id (when any), the PR (number, URL), the cause (`detail`) and a **proposed
   action as text** (route the run to its fix step, re-trigger the review, dispatch the checks on the exact head SHA, request a
-  reviewer, start a run, close the PR). The warden executes none of them; the Sidekick, with the human where needed, does.
+  reviewer, start a run, close the PR). The warden executes none of them; the Project Playbooks Manager, with the human where needed, does.
 - Findings reuse `diffFindings`: keyed by check and PR (`#12`), reported once, again after `cooldown` if still true, forgotten when
   they clear, a new signature (a new head SHA, a new review) is a new finding. They are kept per project in `warden-prs.json` (a PR
-  finding may have no run), so a restart repeats nothing. They are sent as one message per pass to the project's Sidekick through the
+  finding may have no run), so a restart repeats nothing. They are sent as one message per pass to the project's Project Playbooks Manager through the
   same path as the run findings (idle now, held otherwise). No new event, tool or panel surface: they are not in `get_run`.
 
 ## Consequences
 
-- A team can opt in check by check and get unowned or stuck PRs in front of its Sidekick, without any name of a bot, reviewer,
+- A team can opt in check by check and get unowned or stuck PRs in front of its Project Playbooks Manager, without any name of a bot, reviewer,
   repository or workflow in the plugin.
 - It needs the `gh` CLI signed in on the daemon's host; without it the pass logs and finds nothing.
 - Ownership is a heuristic (branch or URL); a PR opened by a run under another branch name, without its URL in a step's state, reads

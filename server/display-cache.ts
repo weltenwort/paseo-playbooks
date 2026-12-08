@@ -1,12 +1,12 @@
 /**
- * A short-lived cache for what the screens SHOW (the panel's playbook list, the Sidekick listing, the overview): a definition
+ * A short-lived cache for what the screens SHOW (the panel's playbook list, the ProjectPlaybooksManager listing, the overview): a definition
  * load reads dozens of small files, and on a network drive each read is a round trip. See docs/adrs/2026-12-02-display-cache.md.
  *
  * Only display paths use it. Whatever decides what runs (a run start, validate_playbooks, restart, refresh_scripts, stage
  * admission) reads the files fresh and never goes through here.
  *
  * Staleness: a playbook file edited outside the plugin shows up within `DISPLAY_CACHE_TTL_MS`. The plugin's own writes (a profile
- * toggle, new Sidekick files, a workspace created or archived, sidekick.json, refresh_scripts) call `invalidateDisplayCache()`.
+ * toggle, new ProjectPlaybooksManager files, a workspace created or archived, project_manager.json, refresh_scripts) call `invalidateDisplayCache()`.
  */
 export const DISPLAY_CACHE_TTL_MS = 15_000;
 

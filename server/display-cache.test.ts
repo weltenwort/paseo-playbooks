@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DISPLAY_CACHE_TTL_MS, displayCached, invalidateDisplayCache } from "./display-cache";
-import { loadPlaybooks, loadPlaybooksForDisplay, loadSidekickForDisplay } from "./loader";
+import { loadPlaybooks, loadPlaybooksForDisplay, loadProjectPlaybooksManagerForDisplay } from "./loader";
 import { setProjectProfile } from "./config";
-import { SidekickRegistry } from "./sidekick";
+import { ProjectPlaybooksManagerRegistry } from "./project_manager";
 
 const PLAYBOOKS = ".paseo/plugins/playbooks";
 const temps: string[] = [];
@@ -121,23 +121,23 @@ describe("the display loads", () => {
     }
   });
 
-  it("a write to sidekick.json drops the cached listing", async () => {
+  it("a write to project_manager.json drops the cached listing", async () => {
     const dir = await workspace();
-    await mkdir(path.join(dir, PLAYBOOKS, "sidekick"), { recursive: true });
-    await write(dir, "sidekick/instructions.md", "Before\n");
-    expect((await loadSidekickForDisplay(dir)).instructions).toBe("Before");
-    await write(dir, "sidekick/instructions.md", "After\n");
-    expect((await loadSidekickForDisplay(dir)).instructions).toBe("Before");
-    await new SidekickRegistry(path.join(dir, "sidekick.json")).write("p", { workspaceId: "w", agentId: "a" });
-    expect((await loadSidekickForDisplay(dir)).instructions).toBe("After");
+    await mkdir(path.join(dir, PLAYBOOKS, "project_manager"), { recursive: true });
+    await write(dir, "project_manager/instructions.md", "Before\n");
+    expect((await loadProjectPlaybooksManagerForDisplay(dir)).instructions).toBe("Before");
+    await write(dir, "project_manager/instructions.md", "After\n");
+    expect((await loadProjectPlaybooksManagerForDisplay(dir)).instructions).toBe("Before");
+    await new ProjectPlaybooksManagerRegistry(path.join(dir, "project_manager.json")).write("p", { workspaceId: "w", agentId: "a" });
+    expect((await loadProjectPlaybooksManagerForDisplay(dir)).instructions).toBe("After");
   });
 });
 
-describe("SidekickRegistry", () => {
+describe("ProjectPlaybooksManagerRegistry", () => {
   it("reads through its cache and sees a change made outside it", async () => {
     const dir = await workspace();
-    const file = path.join(dir, "sidekick.json");
-    const registry = new SidekickRegistry(file);
+    const file = path.join(dir, "project_manager.json");
+    const registry = new ProjectPlaybooksManagerRegistry(file);
     expect(await registry.read("p")).toBeNull();
     await registry.write("p", { workspaceId: "w", agentId: "a" });
     expect(await registry.read("p")).toEqual({ workspaceId: "w", agentId: "a" });

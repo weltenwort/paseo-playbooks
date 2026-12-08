@@ -25,7 +25,7 @@ workspace, and some workspaces are shared by two runs or hold an agent a human o
    run that is not archived uses the workspace; no agent in it runs, is initializing or waits on a
    permission; the run has ended (archiving already requires it); the workspace still exists (not
    already archived); and every visible agent in it carries a plugin label (manager, step, run or
-   gate), so a human's own agent, the Sidekick or an unlabeled subagent keeps it. Otherwise the
+   gate), so a human's own agent, the Project Playbooks Manager or an unlabeled subagent keeps it. Otherwise the
    workspace is kept, `workspace_kept` is written in the run's history and the reason is logged. A
    success writes `workspace_archived`.
 4. `archive_run` returns `workspaceArchived` (true/false) and `workspaceReason` in its result data

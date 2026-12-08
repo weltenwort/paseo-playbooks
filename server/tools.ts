@@ -14,7 +14,7 @@ import { resolveForNewRun } from "./fresh";
 import { hasOwnPlaybooks, loadPlaybooks, loadRepositoryFolder } from "./loader";
 import { conversationText } from "./conversation";
 import { attentionText } from "./overseer";
-import { SIDEKICK_LABEL, SIDEKICK_PROJECT_LABEL } from "./sidekick";
+import { PROJECT_PLAYBOOKS_MANAGER_LABEL, PROJECT_PLAYBOOKS_MANAGER_PROJECT_LABEL } from "./project_manager";
 import { MANAGER_PROTOCOL, managerAddedText, worktreePreamble } from "./prompts";
 import { UserError, canonicalJson, type ModelChoice, type RefreshResult, type Runtime } from "./runtime";
 
@@ -442,10 +442,9 @@ export function refreshText(runId: string, result: RefreshResult): string {
   return `${head}${def}${result.note ? ` WARNING: ${result.note}.` : ""}`;
 }
 
-/** The two manager-tools a Sidekick also gets (it manages no run, so not the others): see which runs it can start. */
-export const SIDEKICK_MANAGER_TOOLS = ["list_playbooks", "start_playbook", "replace_child"];
+/** The two manager-tools a ProjectPlaybooksManager also gets (it manages no run, so not the others): see which runs it can start. */
+export const PROJECT_PLAYBOOKS_MANAGER_MANAGER_TOOLS = ["list_playbooks", "start_playbook", "replace_child"];
 
-/** The part of the manager tools given to a Sidekick: list_playbooks and start_playbook (with workspaceId, newWorkspace, forJob). */
 /**
  * What an agent gets in a workspace whose only playbooks come from external repositories: see and start them, never the
  * rest of a manager's tools (ADR 2026-11-26-external-playbook-repositories). start_playbook gives such an agent's runs a
@@ -457,8 +456,9 @@ export function externalStartTools(runtime: Runtime): AgentToolDefinition[] {
   return managerTools(runtime).filter((tool) => EXTERNAL_START_TOOLS.includes(tool.name));
 }
 
-export function sidekickStartTools(runtime: Runtime): AgentToolDefinition[] {
-  return managerTools(runtime).filter((tool) => SIDEKICK_MANAGER_TOOLS.includes(tool.name));
+/** The part of the manager tools given to a ProjectPlaybooksManager: list_playbooks and start_playbook (with workspaceId, newWorkspace, forJob). */
+export function projectManagerStartTools(runtime: Runtime): AgentToolDefinition[] {
+  return managerTools(runtime).filter((tool) => PROJECT_PLAYBOOKS_MANAGER_MANAGER_TOOLS.includes(tool.name));
 }
 
 export function managerTools(runtime: Runtime): AgentToolDefinition[] {
@@ -466,15 +466,14 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
     defineAgentTool({
       name: "list_playbooks",
       description:
-        'List the playbooks of this workspace and explain how a Playbook Manager runs them. Compact by default (id, valid, title, errors, input names, step ids); pass playbookId, or view "full", for inputs, steps, roles and wiring in detail.',
+        'List playbooks for this workspace, or from the verified origin default branch for a Project Playbooks Manager. Compact by default; pass playbookId or view "full" for inputs, steps, roles and wiring.',
       input: z.object({
         view: PlaybookViewSchema,
         playbookId: z.string().optional().describe("Only this playbook"),
       }),
       execute: ({ view, playbookId }, { agent }) =>
         guard(async () => {
-          const projectId = await runtime.projectIdOf(agent.workspaceId);
-          const loaded = await loadPlaybooks(agent.cwd, projectId ? { projectId } : {});
+          const loaded = await runtime.listPlaybooksForAgent(agent);
           const playbooks = describeEntries(loaded.entries, playbookId ? "full" : view, playbookId);
           return ok(`${MANAGER_PROTOCOL}\n\nPlaybooks:\n${JSON.stringify(playbooks, null, 2)}`, { playbooks });
         }),
@@ -482,7 +481,7 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
     defineAgentTool({
       name: "start_playbook",
       description:
-        "Create a run of a playbook with its own Playbook Manager: you do not manage it, you follow it through your event subscription and list_runs. Where it starts depends on the playbook. A playbook with `isolation: { mode: worktree }` starts IN YOUR WORKSPACE (or in workspaceId) in the run's private worktree, so several runs share the workspace and show in its Playbook panel; pass newWorkspace: true to force a new workspace instead. Any other playbook ALWAYS starts in a NEW workspace (a new branch off the current one, or off workspaceId's), never joining yours or an existing one; newWorkspace: false is refused for it. A Sidekick (no workspace of its own) always gets a new workspace, unless it passes workspaceId of an existing workspace for an isolated playbook. Returns the run id and the workspace. IDEMPOTENT: starting a playbook with the same inputs as a run that is still active (or still being created) in the project does NOT create a second run: the existing run is returned with reused: true (override: allow_duplicate: true; ended runs are never reused). Creating a workspace can take a minute or more (cold pod, setup script), longer than your tool timeout: if this call times out or fails with a timeout, the run is probably created anyway. Call list_runs (look for the playbook and inputs) BEFORE retrying; retrying the same call is safe (it returns the existing run), and passing a request_id of your choice makes the retry return the very same outcome. The only other exception: a Playbook Manager the plugin created for a run, which creates that run in its own reserved workspace by calling this with no workspace arguments.",
+        "Create a run of a playbook with its own Playbook Manager: you do not manage it, you follow it through your event subscription and list_runs. Where it starts depends on the playbook. A playbook with `isolation: { mode: worktree }` starts IN YOUR WORKSPACE (or in workspaceId) in the run's private worktree, so several runs share the workspace and show in its Playbook panel; pass newWorkspace: true to force a new workspace instead. Any other playbook ALWAYS starts in a NEW workspace (a new branch off the current one, or off workspaceId's), never joining yours or an existing one; newWorkspace: false is refused for it. A Project Playbooks Manager doing a normal launch omits workspaceId and newWorkspace. The plugin resolves the verified origin default branch and provisions the single run workspace. Creating a separate base workspace is unnecessary. Supply workspaceId only when intentionally using a specific existing checkout. Returns the run id and the workspace. IDEMPOTENT: starting a playbook with the same inputs as a run that is still active (or still being created) in the project does NOT create a second run: the existing run is returned with reused: true (override: allow_duplicate: true; ended runs are never reused). Creating a workspace can take a minute or more (cold pod, setup script), longer than your tool timeout: if this call times out or fails with a timeout, the run is probably created anyway. Call list_runs (look for the playbook and inputs) BEFORE retrying; retrying the same call is safe (it returns the existing run), and passing a request_id of your choice makes the retry return the very same outcome. The only other exception: a Playbook Manager the plugin created for a run, which creates that run in its own reserved workspace by calling this with no workspace arguments.",
       input: z.object({
         playbook: z.string().describe("Playbook id (its file name without .yaml)"),
         inputs: z.record(z.string(), VarValueSchema).default({}).describe("Playbook inputs by name"),
@@ -493,11 +492,11 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
         newWorkspace: z
           .boolean()
           .optional()
-          .describe("true: force a new workspace. false: start in your workspace (or workspaceId), accepted only for a playbook with `isolation: { mode: worktree }`. Omitted: your workspace for an isolated playbook, a new workspace for any other (and always for a Sidekick without workspaceId). A Playbook Manager the plugin created for this run omits it"),
+          .describe("true: force a new workspace. false: start in your workspace (or workspaceId), accepted only for a playbook with `isolation: { mode: worktree }`. Omitted: your workspace for an isolated playbook, a new workspace for any other (and always for a ProjectPlaybooksManager without workspaceId). A Playbook Manager the plugin created for this run omits it"),
         workspaceId: z
           .string()
           .optional()
-          .describe("A workspace of this project (list_workspaces) instead of yours: the run starts in it for an isolated playbook (unless newWorkspace: true), otherwise the NEW workspace is branched off it. Optional: a Sidekick may omit it (the new workspace branches off the project's root; an isolated run in an existing workspace needs it)"),
+          .describe("An existing workspace of this project to use as an explicit base (or to host an isolated run). A Project Playbooks Manager should omit this for a normal launch: the plugin verifies the project's origin default branch and creates one run workspace."),
         workspaceName: z
           .string()
           .max(200)
@@ -541,21 +540,21 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
         autoStart: z
           .boolean()
           .default(true)
-          .describe("Start the run's ready agent steps right away, as start_step would with no brief (default true). false: leave them ready; with workspaceId or a Sidekick, the new manager then waits to be told to start them"),
+          .describe("Start the run's ready agent steps right away, as start_step would with no brief (default true). false: leave them ready; with workspaceId or a ProjectPlaybooksManager, the new manager then waits to be told to start them"),
       }),
       execute: ({ playbook, inputs, name, newWorkspace: requested, workspaceId, autoStart, workspaceName, forJob, replaces, replaceReason, priority, quota, allow_duplicate: allowDuplicate, request_id: requestId }, { agent }) =>
         guard(async () => {
           const quotaExempt = quota?.exempt === true;
-          const sidekick = await runtime.isSidekick(agent.id);
+          const project_manager = await runtime.isProjectPlaybooksManager(agent.id);
           // New workspace by default. Exceptions: a Playbook Manager the plugin created for a reserved workspace creates its run there;
           // an isolated playbook (isolation.mode: worktree) starts in the caller's workspace (workspaceId), unless newWorkspace: true.
-          // A Sidekick has no workspace to start in: only an explicit workspaceId.
-          const reserved = !sidekick && !workspaceId && runtime.hasReservationFor(agent.workspaceId, playbook, inputs);
-          const target = workspaceId ?? (sidekick ? null : agent.workspaceId);
+          // A ProjectPlaybooksManager has no workspace to start in: only an explicit workspaceId.
+          const reserved = !project_manager && !workspaceId && runtime.hasReservationFor(agent.workspaceId, playbook, inputs);
+          const target = workspaceId ?? (project_manager ? null : agent.workspaceId);
           const inPlace = !reserved && requested !== true && target !== null && (await runtime.isIsolatedPlaybook(target, playbook));
           if (requested === false && !reserved && !inPlace)
             throw new UserError(
-              `newWorkspace: false is refused: only a playbook with \`isolation: { mode: worktree }\` starts in ${sidekick ? "an existing workspace (pass workspaceId)" : "your workspace"}. This run starts in a NEW workspace: omit newWorkspace (or pass true); workspaceId then only names the workspace the new one is branched off`,
+              `newWorkspace: false is refused: only a playbook with \`isolation: { mode: worktree }\` starts in ${project_manager ? "an existing workspace (pass workspaceId)" : "your workspace"}. This run starts in a NEW workspace: omit newWorkspace (or pass true); workspaceId then only names the workspace the new one is branched off`,
             );
           const newWorkspace = reserved ? (requested ?? false) : !inPlace;
           if (forJob) {
@@ -571,7 +570,7 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
             if (replaces) await runtime.replaceChild({ runId: replaces, newRunId: started.runId, reason: replaceReason ?? null, by: agent.id, cancelBy: runtime.allRuns().find((run) => run.id === replaces)?.managerAgentId === agent.id ? null : `by agent ${agent.id}` });
           };
           if (workspaceName?.trim() && !newWorkspace) throw new UserError("workspaceName names a new workspace: it does not apply to a run that starts in an existing one (your reserved workspace, or an isolated run in yours)");
-          if (inPlace || workspaceId || sidekick || newWorkspace) {
+          if (inPlace || workspaceId || project_manager || newWorkspace) {
             // forJob and replaces attach the run to something: an identical run is then refused, as before (not reused).
             const attaches = Boolean(forJob || replaces);
             const dupOpts = { allowDuplicate: allowDuplicate === true, reuseDuplicate: !attaches };
@@ -579,7 +578,7 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
             const launch = async (): Promise<AgentToolResult> => {
               const started = inPlace
                 ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId: target!, newWorkspace: false, autoStart, priority, quotaExempt, ...dupOpts })
-                : workspaceId || sidekick
+                : workspaceId || project_manager
                   ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId, newWorkspace: true, autoStart, workspaceName, priority, quotaExempt, ...dupOpts })
                   : await runtime.startPlaybookElsewhere(agent, playbook, inputs, workspaceName, priority, quotaExempt, attaches || allowDuplicate === true);
               if (started.status === "duplicate") {
@@ -592,11 +591,11 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
               const follow = "the plugin tells you how it goes through your event subscription (list_runs shows it)";
               const text = inPlace
                 ? `Run ${started.runId} of "${playbook}" is starting in workspace ${started.workspaceId}, in its own private worktree (isolation: worktree), with ${managerText(started)}. It shows in that workspace's Playbook panel next to its other runs. You do not manage it: ${follow}.`
-                : `Run ${started.runId} of "${playbook}" is starting in a new workspace ${started.workspaceId} with ${managerText(started)}. You do not manage it: ${workspaceId || sidekick ? follow : "carry on with your own run"}.`;
+                : `Run ${started.runId} of "${playbook}" is starting in a new workspace ${started.workspaceId} with ${managerText(started)}. You do not manage it: ${workspaceId || project_manager ? follow : "carry on with your own run"}.`;
               return ok(text, { ...started, reused: false });
             };
             if (!requestId) return launch();
-            const fingerprint = canonicalJson({ playbook, inputs, workspaceId: workspaceId ?? null, newWorkspace: requested ?? null, workspaceName: workspaceName ?? null, name: name ?? null });
+            const fingerprint = canonicalJson({ playbook, inputs, workspaceId: workspaceId ?? null, newWorkspace: requested ?? null, workspaceName: workspaceName ?? null, name: name ?? null, autoStart, priority, quotaExempt, forJob, replaces, replaceReason });
             const once = await runtime.startOnce(agent.id, requestId, fingerprint, launch);
             if (!once.reused) return once.result;
             const data = (once.result.structuredContent ?? {}) as Record<string, unknown>;
@@ -834,11 +833,11 @@ export function defaultRunToCancel(runs: Run[], agentId: string, workspaceId: st
   );
 }
 
-/** Find an existing Sidekick through the destination daemon's agent directory. */
-export function getSidekickTool(): AgentToolDefinition {
+/** Find an existing ProjectPlaybooksManager through the destination daemon's agent directory. */
+export function getProjectPlaybooksManagerTool(): AgentToolDefinition {
   return defineAgentTool({
-    name: "get_sidekick",
-    description: "Find a project's existing Playbooks Sidekick. Pass projectId from the destination host's project list and serverId from list_hosts; omit serverId for this daemon. Returns the full agent ID and its status, or not_found. This lookup creates nothing.",
+    name: "get_project_manager",
+    description: "Find a project's existing Project Playbooks Manager. Pass projectId from the destination host's project list and serverId from list_hosts; omit serverId for this daemon. Returns the full agent ID and its status, or not_found. This lookup creates nothing.",
     input: z.object({ projectId: z.string().trim().min(1), serverId: z.string().trim().min(1).optional() }),
     execute: ({ projectId, serverId }, { paseo }) => guard(async () => {
       const { self } = await paseo.hosts.list();
@@ -847,11 +846,11 @@ export function getSidekickTool(): AgentToolDefinition {
       try {
         const { entries, pageInfo } = await (remote ?? paseo).agents.list({
           includeBackground: true,
-          filter: { includeArchived: false, labels: { [SIDEKICK_LABEL]: "true", [SIDEKICK_PROJECT_LABEL]: projectId } },
+          filter: { includeArchived: false, labels: { [PROJECT_PLAYBOOKS_MANAGER_LABEL]: "true", [PROJECT_PLAYBOOKS_MANAGER_PROJECT_LABEL]: projectId } },
           page: { limit: 2 },
         });
         if (entries.length > 1 || pageInfo.hasMore) {
-          throw new UserError(`Multiple Sidekicks match project "${projectId}" on host "${destination}".`);
+          throw new UserError(`Multiple ProjectPlaybooksManagers match project "${projectId}" on host "${destination}".`);
         }
         const agent = entries[0]?.agent;
         const result = agent
@@ -868,6 +867,15 @@ export function getSidekickTool(): AgentToolDefinition {
 /** Tools for every agent except step agents: find runs, cancel, archive and restart them, e.g. when the human asks in any chat. */
 export function runTools(runtime: Runtime): AgentToolDefinition[] {
   return [
+    defineAgentTool({
+      name: "recover_launch",
+      description: "Resume a failed standalone playbook launch on its original new worktree. Use only at the human's request after confirming the original launch stopped and the sandbox is ready. Supply the original run id, workspace, playbook and exact inputs. A verified project launch rechecks the original commit and request metadata before starting its manager. For older launches, verify the original inputs and playbook definition after a plugin reload. Requires an empty workspace or the single idle manager already assigned to this launch. If an original manager kickoff is unconfirmed, recovery can attach only the matching idle manager, leaves the run paused and sends no prompt. If a matching run record already exists, returns its state.",
+      input: z.object({ runId: IdArg, workspaceId: z.string().min(1), playbook: z.string().min(1), inputs: z.record(z.string(), VarValueSchema) }),
+      execute: (input, { agent }) => guard(async () => {
+        const result = await runtime.recoverLaunch(agent.workspaceId, input);
+        return ok(JSON.stringify(result), result);
+      }),
+    }),
     defineAgentTool({
       name: "recover_manager",
       description: "Replace an idle quota-stuck manager of an active run without restarting any steps or changing gates, reports, outputs, jobs, pinned definition or scripts. Requires expectedManagerId (CAS) and a confirmed quota exit in the manager timeline. Uses the run's configured manager tier then providers.fallback, skipping exhausted/usage-blocked targets; model may select only an available configured target. Refuses paused runs and pending agent questions/permissions. Repeating the same completed recovery is idempotent. The old manager is never archived (its children must survive). Returns the exact model and thinking selected, or blocked when no fallback is available.",
@@ -942,7 +950,7 @@ export function runTools(runtime: Runtime): AgentToolDefinition[] {
     defineAgentTool({
       name: "get_analytics",
       description:
-        "Where the tokens went, summed over the runs on this daemon (archived ones too), to find how to make playbooks cheaper or better: totals, and breakdowns by playbook, step (with its role and model), role and model, each with attempts, repeat passes (repeatAttempts / repeatTokens: earlier attempts of a step, which is often by design) split by why the earlier attempt ended: feedbackAttempts (a loop-back such as changes_requested), pollAttempts (a goto with a delay: a re-check), retryAttempts (failure or timeout, then run again) and interruptedAttempts (the agent errored, was canceled or lost, or reported nothing); lost work (lostAttempts / lostTokens = retries + interrupted, lostShare = lostTokens over the row's tokens), stalledAttempts / stalledTokens (passes of a loop that returned the same outcome and summary 3 times in a row, or hit its max_loops gate; they overlap the other kinds), the deprecated aliases wastedAttempts / wastedTokens (= repeat passes), input / cached input / output tokens, and peak context. Manager rows have no repeat or lost work. overhead is the managers' and gate deciders' share. quotaRates gives each playbook's Burn rate per provider window from the learned history (all time, not narrowed by days): burnRate (quota points, percent of the window, per hour of active agent time, shown as 0.6%/h: the summed duration of finished agent attempts, no gate, script or waiting time between steps), pointsPerStep, quotaPerRun (Quota per run: points per attempt x agent attempts per finished run), steps, agentMs and lowConfidence (under 5 attempts or 10 minutes of agent time). topAgents lists the agents that spent the most (most tokens first; id, title, kind: step, decider, manager, sidekick or other, an agent outside the runs; role, model, turns, input / cached / output tokens, peak context), to find the real drains. Read-only. Use it to spot steps that use the most tokens, lose the most work (high lostShare, stalled loops), or run a bigger model than they need, then propose a change to the playbook, role or model.",
+        "Where the tokens went, summed over the runs on this daemon (archived ones too), to find how to make playbooks cheaper or better: totals, and breakdowns by playbook, step (with its role and model), role and model, each with attempts, repeat passes (repeatAttempts / repeatTokens: earlier attempts of a step, which is often by design) split by why the earlier attempt ended: feedbackAttempts (a loop-back such as changes_requested), pollAttempts (a goto with a delay: a re-check), retryAttempts (failure or timeout, then run again) and interruptedAttempts (the agent errored, was canceled or lost, or reported nothing); lost work (lostAttempts / lostTokens = retries + interrupted, lostShare = lostTokens over the row's tokens), stalledAttempts / stalledTokens (passes of a loop that returned the same outcome and summary 3 times in a row, or hit its max_loops gate; they overlap the other kinds), the deprecated aliases wastedAttempts / wastedTokens (= repeat passes), input / cached input / output tokens, and peak context. Manager rows have no repeat or lost work. overhead is the managers' and gate deciders' share. quotaRates gives each playbook's Burn rate per provider window from the learned history (all time, not narrowed by days): burnRate (quota points, percent of the window, per hour of active agent time, shown as 0.6%/h: the summed duration of finished agent attempts, no gate, script or waiting time between steps), pointsPerStep, quotaPerRun (Quota per run: points per attempt x agent attempts per finished run), steps, agentMs and lowConfidence (under 5 attempts or 10 minutes of agent time). topAgents lists the agents that spent the most (most tokens first; id, title, kind: step, decider, manager, project_manager or other, an agent outside the runs; role, model, turns, input / cached / output tokens, peak context), to find the real drains. Read-only. Use it to spot steps that use the most tokens, lose the most work (high lostShare, stalled loops), or run a bigger model than they need, then propose a change to the playbook, role or model.",
       input: z.object({
         days: z.number().int().positive().optional().describe("Only runs created in the last N days (default: all)"),
         playbook: z.string().optional().describe("Only runs of this playbook name"),
@@ -958,7 +966,7 @@ export function runTools(runtime: Runtime): AgentToolDefinition[] {
     defineAgentTool({
       name: "list_gates",
       description:
-        "List what waits for a decision across all playbook runs, oldest first: every open gate and ask (run, playbook, workspace, step, kind (gate, ask, loop_limit, admission, permission, or manager_question: the manager's own open question, on step manager; answer it with resume_gate), question, choices, decider, who holds it now, opened-at and age in minutes). With includeFailed, also the runs that failed or lost their manager, with the reason and restartableFrom. Read-only; compact and stable, so a scheduled agent can call it and compare. Decide a gate with resume (its run's manager), resume_gate (the Sidekick, with the human's answer) or a human in the panel, not here.",
+        "List what waits for a decision across all playbook runs, oldest first: every open gate and ask (run, playbook, workspace, step, kind (gate, ask, loop_limit, admission, permission, or manager_question: the manager's own open question, on step manager; answer it with resume_gate), question, choices, decider, who holds it now, opened-at and age in minutes). With includeFailed, also the runs that failed or lost their manager, with the reason and restartableFrom. Read-only; compact and stable, so a scheduled agent can call it and compare. Decide a gate with resume (its run's manager), resume_gate (the ProjectPlaybooksManager, with the human's answer) or a human in the panel, not here.",
       input: z.object({
         runId: IdArg.optional().describe("Only this run"),
         olderThanMinutes: z.number().min(0).optional().describe("Only gates open at least this long"),
@@ -1321,7 +1329,7 @@ export function validateTool(runtime: Runtime): AgentToolDefinition {
         const projectId = await runtime.projectIdOf(agent.workspaceId);
         // A folder laid out as a repository itself (a clone of an external repository) is validated alone.
         const loaded = (await loadRepositoryFolder(dir)) ?? (await loadPlaybooks(dir, projectId ? { projectId } : {}));
-        if (!loaded.exists) return ok(`No playbooks folder: create .paseo/plugins/playbooks/ or .paseo/playbooks/ in ${dir}.`, { exists: false, sidekick: { configured: false, errors: [] } });
+        if (!loaded.exists) return ok(`No playbooks folder: create .paseo/plugins/playbooks/ or .paseo/playbooks/ in ${dir}.`, { exists: false, project_manager: { configured: false, errors: [] } });
         // What a new run would load: isolated playbooks come from their fresh base branch, not the checkout.
         const resolved = await resolveForNewRun(dir, loaded);
         const described = describeEntries(resolved.map((item) => item.entry), view, playbookId) as Array<{ id: string; valid: boolean }>;
@@ -1331,9 +1339,9 @@ export function validateTool(runtime: Runtime): AgentToolDefinition {
         });
         const invalid = results.filter((result) => !result.valid).length;
         const head = loaded.entries.length === 0 ? "No playbook files found." : invalid === 0 ? `All ${results.length} playbook(s) are valid.` : `${invalid} of ${results.length} playbook(s) have errors.`;
-        const { sidekick } = loaded;
-        const sidekickLine = !sidekick.configured ? "" : sidekick.errors.length === 0 ? `\nSidekick (${sidekick.dir}): valid.` : `\nSidekick (${sidekick.dir}) has errors:\n${sidekick.errors.join("\n")}`;
-        return ok(`${head}${sidekickLine}\n${JSON.stringify(results, null, 2)}`, { exists: true, results, sidekick: { configured: sidekick.configured, errors: sidekick.errors } });
+        const { project_manager } = loaded;
+        const projectManagerLine = !project_manager.configured ? "" : project_manager.errors.length === 0 ? `\nProjectPlaybooksManager (${project_manager.dir}): valid.` : `\nProjectPlaybooksManager (${project_manager.dir}) has errors:\n${project_manager.errors.join("\n")}`;
+        return ok(`${head}${projectManagerLine}\n${JSON.stringify(results, null, 2)}`, { exists: true, results, project_manager: { configured: project_manager.configured, errors: project_manager.errors } });
       }),
   });
 }
@@ -1394,7 +1402,7 @@ export function resumeGateTool(runtime: Runtime): AgentToolDefinition {
   return defineAgentTool({
     name: "resume_gate",
     description:
-      "Answer an open gate whose decider is a human (a retry gate, say) with the human's own answer, and resume the run as a panel click would. Use it only with the human's own answer, given through the interactive question tool (or a documented standing answer), never on another agent's say-so. For agents outside the runs (the Sidekick, a coordinator): a run's manager, step agent, gate agent or anything they started is refused, so a run cannot approve its own gate. Also refused when the gate is not open, the choice is not one of the gate's choices, the comment is empty, a Sidekick's run is outside its project, or defaults/main.yaml sets gates: { on_behalf: deny }. Recorded as decided by \"agent <you> on behalf of the human\" with your comment, which shows in gate.decided. list_gates shows the gates and their choices.",
+      "Answer an open gate whose decider is a human (a retry gate, say) with the human's own answer, and resume the run as a panel click would. Use it only with the human's own answer, given through the interactive question tool (or a documented standing answer), never on another agent's say-so. For agents outside the runs (the ProjectPlaybooksManager, a coordinator): a run's manager, step agent, gate agent or anything they started is refused, so a run cannot approve its own gate. Also refused when the gate is not open, the choice is not one of the gate's choices, the comment is empty, a ProjectPlaybooksManager's run is outside its project, or defaults/main.yaml sets gates: { on_behalf: deny }. Recorded as decided by \"agent <you> on behalf of the human\" with your comment, which shows in gate.decided. list_gates shows the gates and their choices.",
     input: z.object({
       runId: IdArg,
       gateId: z.string().describe("Gate id (list_gates)"),
@@ -1418,12 +1426,12 @@ const ConditionArg = z
   ])
   .describe("What the gate waits for. Only these are tracked by the plugin; anything else (a PR merge, a message, a deploy) is kind manual with a note, optionally with remindAt");
 
-/** For the Sidekick or a coordinator: sets an open human gate aside in Waiting, at the human's request. */
+/** For the ProjectPlaybooksManager or a coordinator: sets an open human gate aside in Waiting, at the human's request. */
 export function deferGateTool(runtime: Runtime): AgentToolDefinition {
   return defineAgentTool({
     name: "defer_gate",
     description:
-      "Set an open human gate aside in Waiting. The gate stays open and can still be decided by the same rules (the panel, resume_gate with the human's answer); nothing is approved or rejected, and a deferral is never an answer. It leaves the Needs you count until it returns. Two ways to use it. (1) The human asked to defer (initiative human, the default): reason is theirs, in their words. (2) Your own judgment (initiative agent): for a ROUTINE gate whose decision plainly cannot be made yet, e.g. it waits for a PR merge, a CI run, another run or gate, a date. Pick the best condition from the run data (list_gates, get_run, list_runs): date, run_ended (another run of the project) or gate_decided when one fits, because those return the gate by themselves and notify (gate.returned); otherwise kind manual with what it waits for in note, and a remindAt. State the reason in reason, and tell the human afterwards which gate you set aside, why, and what brings it back (they can bring it back with return_gate or the panel). Never defer on your own judgment a gate that only a human may decide: secrets or credentials, IAM, auth or permissions, data loss or migrations, billing, production go/no-go. Those stay in Needs you unless the human explicitly asks to defer them (initiative human). Never defer to make a gate stop showing or to clear the Needs you count, and never claim the human asked when they did not: a self-initiated deferral is recorded as yours. Same scope as resume_gate (agents outside the runs, so not a run's own manager, step or advisor; a Sidekick only in its project; refused with gates: { on_behalf: deny }). Tracked conditions are only date, run_ended and gate_decided; anything else (a PR merge, an outside reply) is manual: the plugin cannot see it, so say so.",
+      "Set an open human gate aside in Waiting. The gate stays open and can still be decided by the same rules (the panel, resume_gate with the human's answer); nothing is approved or rejected, and a deferral is never an answer. It leaves the Needs you count until it returns. Two ways to use it. (1) The human asked to defer (initiative human, the default): reason is theirs, in their words. (2) Your own judgment (initiative agent): for a ROUTINE gate whose decision plainly cannot be made yet, e.g. it waits for a PR merge, a CI run, another run or gate, a date. Pick the best condition from the run data (list_gates, get_run, list_runs): date, run_ended (another run of the project) or gate_decided when one fits, because those return the gate by themselves and notify (gate.returned); otherwise kind manual with what it waits for in note, and a remindAt. State the reason in reason, and tell the human afterwards which gate you set aside, why, and what brings it back (they can bring it back with return_gate or the panel). Never defer on your own judgment a gate that only a human may decide: secrets or credentials, IAM, auth or permissions, data loss or migrations, billing, production go/no-go. Those stay in Needs you unless the human explicitly asks to defer them (initiative human). Never defer to make a gate stop showing or to clear the Needs you count, and never claim the human asked when they did not: a self-initiated deferral is recorded as yours. Same scope as resume_gate (agents outside the runs, so not a run's own manager, step or advisor; a ProjectPlaybooksManager only in its project; refused with gates: { on_behalf: deny }). Tracked conditions are only date, run_ended and gate_decided; anything else (a PR merge, an outside reply) is manual: the plugin cannot see it, so say so.",
     input: z.object({
       runId: IdArg,
       gateId: z.string().describe("Gate id (list_gates)"),
@@ -1454,16 +1462,16 @@ export function returnGateTool(runtime: Runtime): AgentToolDefinition {
   });
 }
 
-/** The Sidekick's own tool: saves its decision ledger, and asks for a compaction when its context is large. */
-export function sidekickTool(runtime: Runtime): AgentToolDefinition {
+/** The ProjectPlaybooksManager's own tool: saves its decision ledger, and asks for a compaction when its context is large. */
+export function projectManagerTool(runtime: Runtime): AgentToolDefinition {
   return defineAgentTool({
-    name: "sidekick_handoff",
+    name: "save_decision_ledger",
     description:
-      "Save your short decision ledger and hand-off notes (decisions taken and why, rules applied, subagents and pull requests in flight, open questions, what to check next); the plugin keeps them through a compaction of your conversation and gives them back to you after (and to a new session, if you are ever replaced). With restart: true, end your turn right after: the plugin compacts your conversation now, as the same agent, to keep your context small. Only a Sidekick can call it.",
+      "Save your short decision ledger and hand-off notes (decisions taken and why, rules applied, subagents and pull requests in flight, open questions, what to check next); the plugin keeps them through a compaction of your conversation and gives them back to you after (and to a new session, if you are ever replaced). With restart: true, end your turn right after: the plugin compacts your conversation now, as the same agent, to keep your context small. Only a ProjectPlaybooksManager can call it.",
     input: z.object({
       summary: z.string().min(1).max(8000).describe("The ledger and hand-off notes, short and self-contained"),
       restart: z.boolean().default(false).describe("Also have your conversation compacted when your turn ends (you stay the same agent; the plugin gives the ledger back after)"),
     }),
-    execute: ({ summary, restart }, { agent }) => guard(async () => ok(await runtime.sidekickHandoff(agent.id, summary, restart))),
+    execute: ({ summary, restart }, { agent }) => guard(async () => ok(await runtime.projectManagerHandoff(agent.id, summary, restart))),
   });
 }

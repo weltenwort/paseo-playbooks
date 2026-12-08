@@ -198,7 +198,7 @@ async function writeConfig(file: string, config: Record<string, unknown>): Promi
   await writeFile(tmp, stringifyYaml(config), "utf8");
   await rename(tmp, file);
   configCache.delete(file);
-  invalidateDisplayCache(); // the playbook list, the Sidekick and the repository dropdowns depend on the user config
+  invalidateDisplayCache(); // the playbook list, the ProjectPlaybooksManager and the repository dropdowns depend on the user config
 }
 
 /** `event_core` of the user config (ADR 2026-11-12-event-core): the event log and its parity check. */

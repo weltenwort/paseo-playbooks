@@ -107,9 +107,9 @@ describe("project scoping through the real lookup", () => {
     { id: "visible-b", projectId: "b" },
   ];
 
-  it("a Sidekick of project A cannot start in a workspace of project B", async () => {
+  it("a ProjectPlaybooksManager of project A cannot start in a workspace of project B", async () => {
     const { runtime } = await boot(fakeDaemon(inventory));
-    vi.spyOn(runtime, "isSidekick").mockResolvedValue(true);
+    vi.spyOn(runtime, "isProjectPlaybooksManager").mockResolvedValue(true);
     const start = vi.spyOn(runtime, "startFromPanel").mockResolvedValue({ status: "started" } as never);
     await expect(call(runtime, "visible-b")).rejects.toThrow(/belongs to another project/);
     expect(start).not.toHaveBeenCalled();
@@ -120,7 +120,7 @@ describe("project scoping through the real lookup", () => {
   it("a transient timeout on the filtered list never yields a partial list: the start is refused, not guarded away, and the retry still rejects cross-project", async () => {
     const daemon = fakeDaemon(inventory);
     const { runtime } = await boot(daemon);
-    vi.spyOn(runtime, "isSidekick").mockResolvedValue(true);
+    vi.spyOn(runtime, "isProjectPlaybooksManager").mockResolvedValue(true);
     const start = vi.spyOn(runtime, "startFromPanel").mockResolvedValue({ status: "started" } as never);
     daemon.failures.push(timeout());
     await expect(call(runtime, "visible-b")).rejects.toThrow(/Timed out/);
@@ -131,7 +131,7 @@ describe("project scoping through the real lookup", () => {
 
   it("an unknown caller project fails closed", async () => {
     const { runtime } = await boot(fakeDaemon(inventory));
-    vi.spyOn(runtime, "isSidekick").mockResolvedValue(true);
+    vi.spyOn(runtime, "isProjectPlaybooksManager").mockResolvedValue(true);
     const start = vi.spyOn(runtime, "startFromPanel").mockResolvedValue({ status: "started" } as never);
     await expect(runtime.startPlaybookInWorkspace({ id: "sk", workspaceId: "vanished" }, { playbook: "x", inputs: {}, workspaceId: "visible-b", newWorkspace: true })).rejects.toThrow(/caller's project/);
     await expect(runtime.startPlaybookInWorkspace({ id: "sk", workspaceId: null }, { playbook: "x", inputs: {}, workspaceId: "visible-b", newWorkspace: true })).rejects.toThrow(/caller's project/);
@@ -291,13 +291,13 @@ describe("restart decisions through the real lookup", () => {
   });
 });
 
-describe("Sidekick workspace reuse through the real lookup", () => {
+describe("ProjectPlaybooksManager workspace reuse through the real lookup", () => {
   async function shop() {
     const daemon = fakeDaemon([{ id: "ws-shop", projectId: "shop" }]);
     const { runtime, dir } = await boot(daemon);
     const root = path.join(dir, "shop");
-    await mkdir(path.join(root, ".paseo/plugins/playbooks/sidekick"), { recursive: true });
-    await writeFile(path.join(root, ".paseo/plugins/playbooks/sidekick/instructions.md"), "Rules.\n");
+    await mkdir(path.join(root, ".paseo/plugins/playbooks/project_manager"), { recursive: true });
+    await writeFile(path.join(root, ".paseo/plugins/playbooks/project_manager/instructions.md"), "Rules.\n");
     daemon.inventory[0]!.projectId = "shop";
     // The project root comes from the listed workspace.
     const original = daemon.list.getMockImplementation()!;
@@ -310,17 +310,17 @@ describe("Sidekick workspace reuse through the real lookup", () => {
 
   it("reuses the existing hidden workspace and, when the daemon cannot be asked, creates no replacement", async () => {
     const { daemon, runtime } = await shop();
-    const first = await runtime.openSidekick("ws-shop");
+    const first = await runtime.openProjectPlaybooksManager("ws-shop");
     expect(first).toMatchObject({ created: true });
     expect(daemon.created).toHaveLength(1);
     daemon.agents.get(first.agentId)!.archivedAt = new Date().toISOString();
     // A transient failure: refused, and no second hidden workspace.
     (runtime as unknown as { workspaces: { invalidate(): void } }).workspaces.invalidate();
     daemon.failures.push(timeout());
-    await expect(runtime.openSidekick("ws-shop")).rejects.toThrow();
+    await expect(runtime.openProjectPlaybooksManager("ws-shop")).rejects.toThrow();
     expect(daemon.created).toHaveLength(1);
     // Healthy again: the hidden workspace (listed only with the background filter) is reused.
-    const again = await runtime.openSidekick("ws-shop");
+    const again = await runtime.openProjectPlaybooksManager("ws-shop");
     expect(again.workspaceId).toBe(first.workspaceId);
     expect(daemon.created).toHaveLength(1);
   });

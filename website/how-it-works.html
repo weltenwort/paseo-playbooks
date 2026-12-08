@@ -16,7 +16,7 @@
 <aside class="sidebar"><nav aria-label="On this page">
 <a href="#split">Plugin and manager</a>
 <a href="#lifecycle">Lifecycle of a run</a>
-<details class="grp"><summary><a href="#tools">Tools</a></summary><ul><li><a href="#tools-manager">Manager</a></li><li><a href="#tools-any">Any agent</a></li><li><a href="#tools-other">Step, gate and Sidekick</a></li></ul></details>
+<details class="grp"><summary><a href="#tools">Tools</a></summary><ul><li><a href="#tools-manager">Manager</a></li><li><a href="#tools-any">Any agent</a></li><li><a href="#tools-other">Step, gate and Project Playbooks Manager</a></li></ul></details>
 <a href="#state">Run state</a>
 <a href="#panel">The Playbooks panel</a>
 <a href="#limits">Limits with Paseo 0.14</a>
@@ -52,12 +52,12 @@
 <h3 id="tools-manager">Manager</h3>
 <table><thead><tr><th>Tool</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>list_playbooks</code></td><td>Lists the workspace's playbooks and explains the manager protocol.</td></tr>
-<tr><td><code>start_playbook</code></td><td>Creates a run with its own manager (also available to a Sidekick): in a new workspace, or, for a playbook with <code>isolation: { mode: worktree }</code>, in the caller's workspace (or <code>workspaceId</code>) next to its other runs, unless <code>newWorkspace: true</code>. A Sidekick always gets a new workspace unless it names a <code>workspaceId</code>. The caller does not manage it. <code>quota: { exempt: true }</code> makes the run exempt from burn rate limiting (never held or paused for quota; it still reserves its cost).</td></tr>
+<tr><td><code>start_playbook</code></td><td>Creates a run with its own manager (also available to a Project Playbooks Manager): in a new workspace, or, for a playbook with <code>isolation: { mode: worktree }</code>, in the caller's workspace (or <code>workspaceId</code>) next to its other runs, unless <code>newWorkspace: true</code>. A Project Playbooks Manager always gets a new workspace unless it names a <code>workspaceId</code>. The caller does not manage it. <code>quota: { exempt: true }</code> makes the run exempt from burn rate limiting (never held or paused for quota; it still reserves its cost).</td></tr>
 <tr><td><code>start_step</code></td><td>Starts a ready step as a subagent with the manager's brief.</td></tr>
 <tr><td><code>complete_step</code></td><td>Records a step's outcome and applies the transition.</td></tr>
 <tr><td><code>nudge_step</code></td><td>Sends a follow-up to a step's agent, or moves it to another model.</td></tr>
 <tr><td><code>request_gate</code></td><td>Opens a ready gate with a summary for the human.</td></tr>
-<tr><td><code>refresh_scripts</code></td><td>After a script fix lands on main, makes an isolated run's script steps run the scripts as committed on the current <code>origin/&lt;base&gt;</code> (<code>runId</code>, <code>reason</code>). Also works on a failed run before <code>restart_run</code>, then re-reading its definition too (from <code>origin/&lt;base&gt;</code>, or the workspace checkout with a note when origin's playbook is invalid). Also for the Sidekick.</td></tr>
+<tr><td><code>refresh_scripts</code></td><td>After a script fix lands on main, makes an isolated run's script steps run the scripts as committed on the current <code>origin/&lt;base&gt;</code> (<code>runId</code>, <code>reason</code>). Also works on a failed run before <code>restart_run</code>, then re-reading its definition too (from <code>origin/&lt;base&gt;</code>, or the workspace checkout with a note when origin's playbook is invalid). Also for the Project Playbooks Manager.</td></tr>
 <tr><td><code>resume</code></td><td>Records a gate decision that arrived by chat.</td></tr>
 <tr><td><code>escalate_gate</code></td><td>On a gate the manager decides: hands it to a human, with a reason.</td></tr>
 <tr><td><code>settle_job</code></td><td>On a singleton pipeline batch: sets a job's outputs, or ends it with an outcome.</td></tr>
@@ -77,15 +77,15 @@
 <tr><td><code>start_after_task</code></td><td>Starts a manual after-task of a finished run.</td></tr>
 <tr><td><code>subscribe_events</code>, <code>unsubscribe_events</code>, <code>list_subscriptions</code>, <code>list_events</code></td><td>Get a message when events matching <code>types</code> happen (<code>gate.*</code>, <code>run.failed</code>, <code>step.*</code>, <code>job.*</code>...), delivered when the caller is idle (<code>delivery: idle</code>, the default) or into the running turn (<code>steer</code>). <code>list_events</code> returns the last 50 events (<code>limit</code> asks for more; the bus keeps the last 500), with <code>since</code> to catch up.</td></tr>
 <tr><td><code>record_followup</code>, <code>requeue_job</code></td><td>For detached singleton jobs: record what was done for a job that ended with an outcome, or put a failed (or non-success settled, e.g. ejected) job back on its pipeline.</td></tr>
-<tr><td><code>resume_gate</code></td><td>Answers an open human gate with the human's own answer, given through the question tool, and resumes the run as a panel click would. For agents outside the runs only, such as the Sidekick or a coordinator: a run's own manager, step, gate and after-task agents, and anything they started, are refused. Off with <code>gates: { on_behalf: deny }</code>.</td></tr>
+<tr><td><code>resume_gate</code></td><td>Answers an open human gate with the human's own answer, given through the question tool, and resumes the run as a panel click would. For agents outside the runs only, such as the Project Playbooks Manager or a coordinator: a run's own manager, step, gate and after-task agents, and anything they started, are refused. Off with <code>gates: { on_behalf: deny }</code>.</td></tr>
 <tr><td><code>replace_child</code></td><td>Links a fan-out child that was canceled and started again for the same item to its new run (<code>runId</code>, <code>newRunId</code>, <code>reason</code>). Callable by the child's manager, the parent's manager or any other agent in this table. <code>start_playbook</code> with <code>replaces</code> links in one call.</td></tr>
 <tr><td><code>add_fanout_item</code></td><td>Adds one item to a running fan-out step (<code>runId</code>, <code>stepId</code>, <code>item</code>): a new child run waits for a <code>max_active</code> slot like any pending item, and a work pool's refill pass sees its key and does not list it again. Only the run's manager calls it; a human uses the panel. Accepted while a pool with <code>idle</code> waits on blockers (it re-plans). Refused when the step is not running or the key already exists.</td></tr>
 </tbody></table>
 
-<h3 id="tools-other">Step, gate and Sidekick</h3>
+<h3 id="tools-other">Step, gate and Project Playbooks Manager</h3>
 <ul>
 <li>Step agents get only <code>report_step_result</code>. Gate agents get only <code>report_gate_decision</code>. In a run with <a href="reference.html#manager-mode">no manager</a>, step agents also get <code>answer_gate</code>.</li>
-<li>The Sidekick gets <code>sidekick_handoff</code>, which saves its decision ledger and notes; with <code>restart: true</code> its conversation is compacted when its turn ends (same agent; the plugin gives the ledger back). It is replaced by a new agent only as a safety net, the old one archived first.</li>
+<li>The Project Playbooks Manager gets <code>save_decision_ledger</code>, which saves its decision ledger and notes; with <code>restart: true</code> its conversation is compacted when its turn ends (same agent; the plugin gives the ledger back). It is replaced by a new agent only as a safety net, the old one archived first.</li>
 </ul>
 
 <h2 id="state">Run state</h2>

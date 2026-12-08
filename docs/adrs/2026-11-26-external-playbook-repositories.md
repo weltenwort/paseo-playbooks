@@ -24,7 +24,7 @@ with git and easy to set up on another machine.
 - **The user owns the clone.** The plugin reads the folder as it is on disk. It never clones, fetches or
   pulls. Setting up a machine means cloning the repository there and registering its path.
 - **Same layout as the playbooks folder:** playbook YAML at the root, with its own `roles/`, `defaults/`,
-  `scripts/` and, optionally, `sidekick/`. One repository per entry, with no `profiles/` inside.
+  `scripts/` and, optionally, `project_manager/` (named `sidekick/` before ADR 2026-12-06-project-playbooks-manager-rename). One repository per entry, with no `profiles/` inside.
 - **Always active, in every project of the host.** There is no per-project switch.
   - Its playbooks go by `<id>:<playbook>`. As with profiles, a bare id still resolves when no other
     repository has it (`2026-11-11-profile-ids-in-refs-and-lookups.md`).
@@ -55,7 +55,7 @@ with git and easy to set up on another machine.
   that does applies, in config order. The project's block wins as a whole: once it writes `warden` (even
   without `pr_checks`) or `gates`, no external repository fills that block in. An invalid defaults file
   also stops the lookup, so an explicit project setting is never mixed with another repository's.
-- **Sidekick.** The order is: an active profile's `sidekick/`, then the project's playbooks folder, then the
+- **Project Playbooks Manager (formerly Sidekick).** The order is: an active profile's `project_manager/`, then the project's playbooks folder, then the
   first external repository with one (config order). That repository's defaults then apply, as a
   profile's do.
 - **Scripts.**

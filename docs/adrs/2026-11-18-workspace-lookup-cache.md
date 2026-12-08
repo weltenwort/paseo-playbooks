@@ -37,15 +37,15 @@ Known limits:
 - The lookup assumes one host per runtime: the cache is keyed by workspace id alone, with no host in the key.
 - The "unsupported background workspaces" fallback matches the client's error message text, so a reworded message
   makes the unfiltered fallback stop triggering (the lookup then fails loudly instead of degrading).
-- Every plugin-side archive (`archive_run` with its workspace, the Sidekick subagent auto-archive) goes through
+- Every plugin-side archive (`archive_run` with its workspace, the Project Playbooks Manager subagent auto-archive) goes through
   `Runtime.archiveWorkspace`, which invalidates the cache; a new direct `workspaces.ref(id).archive()` would not.
 
 ## Review amendments
 
 - The background-workspace filter falls back to the plain list only on the client's own "Update the host to use
   background workspaces." error (the host lacks the feature). Every other failure propagates and nothing is cached:
-  the plain list omits hidden Sidekick workspaces, and a partial list had let the cross-project guard be skipped.
+  the plain list omits hidden Project Playbooks Manager workspaces, and a partial list had let the cross-project guard be skipped.
 - A throttled miss is uncertain, not "does not exist". `lookupWorkspace` (start, restart, "gone" reports, auto-archive,
-  Sidekick reuse) confirms a miss with a fresh fetch; `peekWorkspace` keeps the 3 s throttle for hot panel reads. A hit
+  Project Playbooks Manager reuse) confirms a miss with a fresh fetch; `peekWorkspace` keeps the 3 s throttle for hot panel reads. A hit
   is never refetched, so the flood fix is unchanged.
 - `startPlaybookInWorkspace` fails closed when the caller's own workspace/project cannot be determined.

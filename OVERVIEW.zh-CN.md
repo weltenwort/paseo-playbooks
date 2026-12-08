@@ -49,7 +49,7 @@ steps:
 - **提供商回退**：`defaults/main.yaml` 中的一个 tier 可以列出多个提供商。步骤智能体的 token 用尽时，同一次尝试会在下一个提供商上重新开始；用尽的提供商在 `providers: { exhausted_for }`（默认 1h）之后会被再次尝试。
 - **实时流程图**：工作区侧边栏中的 Playbooks 面板实时显示每次运行。可以在面板中启动、暂停、恢复或取消运行，或从某个步骤重新开始。
 - **所有运行一屏总览**：Paseo 左侧边栏中的 Playbooks 入口以徽标显示等待你处理的审批数，并按 playbook 分组列出所有工作区的运行及其在各步骤间的进度。无需打开工作区即可在这里完成审批。
-- **项目 Playbook 管理器**可从 Playbooks 界面打开 Paseo 对话。管理器会监视运行并协调改进，可通过可选的 `sidekick/` 文件夹配置。
+- **项目 Playbook 管理器**可从 Playbooks 界面打开 Paseo 对话。管理器会监视运行并协调改进，可通过可选的 `project_manager/` 文件夹配置。
 
 ## 其他功能
 

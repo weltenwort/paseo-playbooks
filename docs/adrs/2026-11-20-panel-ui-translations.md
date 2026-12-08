@@ -22,15 +22,15 @@ language, and accepts translated messages as registration titles.
 - First step (#250): the registration titles, header button, panel toolbar and empty state, the
   Start button and the Run Playbook and Start forms. Final step (#249): everything else in the
   panel and screen: run cards, statuses, graph and stages, run tabs and step sheet, gates and
-  loop limits, analytics, the Quota limitation tab, Sidekick, profiles, errors and accessibility
+  loop limits, analytics, the Quota limitation tab, Project Playbooks Manager, profiles, errors and accessibility
   labels. Plurals use `_one`/`_other` keys and dates and numbers follow the app language.
 - Layout: `client/i18n.ts` is still the one catalogue; to keep it reviewable it merges one fragment
-  per area from `client/i18n-<area>.ts` (cards, detail, graph, analytics, sidekick, shell). A
+  per area from `client/i18n-<area>.ts` (cards, detail, graph, analytics, project_manager, shell). A
   string with no catalogue entry still shows in English.
 - Glossary: run = exécution / 运行, step = étape / 步骤, gate = validation / 审批, manager =
   gestionnaire / 管理器, hold = mise en attente / 暂缓, pause = pause / 暂停, quota = quota / 配额,
   workspace = espace de travail / 工作区. "playbook" stays untranslated.
-- Guard: `client/i18n-literals.test.ts` scans `client/*.tsx` and `client/sidekick/*.tsx` for literal English in JSX text and in text attributes (`label`, `placeholder`, `accessibilityLabel`, `title`, `hint`, `description`) and fails on a hit. It cannot see strings built in ternaries or helpers, so reviews still check those. The names "Playbooks" and "Sidekick" are allowed.
+- Guard: `client/i18n-literals.test.ts` scans `client/*.tsx` and `client/project_manager/*.tsx` for literal English in JSX text and in text attributes (`label`, `placeholder`, `accessibilityLabel`, `title`, `hint`, `description`) and fails on a hit. It cannot see strings built in ternaries or helpers, so reviews still check those. The names "Playbooks" and "Project Playbooks Manager" are allowed.
 - Never translated: the name "Playbooks", the term "Playbook Manager", and anything a playbook
   author wrote (titles, descriptions, input names, step names, values). Agent prompts, tool
   contracts, run state and playbook YAML are unchanged.

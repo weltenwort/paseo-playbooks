@@ -39,10 +39,10 @@ losing or interrupting work.
    most 24 hours; kept in memory, so a plugin reload ends it) lets steps start despite the pacing. It does not lift the step or playbook limits.
 7. **Never interrupt.** Only new steps are held (between steps and at admission); a running step, a retry's agent and a gate are untouched.
    The plugin lifts every hold itself (the tick, a 15 s timer while any run is held, and a successful usage read): no agent action is needed.
-8. **Awareness.** Sidekick and managers are not held. A hold is recorded in the run (`rateHold`: kind, reason, provider,
+8. **Awareness.** Project Playbooks Manager and managers are not held. A hold is recorded in the run (`rateHold`: kind, reason, provider,
    window, since, retryAt; default `null`, so older run files load) and in its history (`run_held`, `run_released`). The manager is
    told when it starts and when it ends, `get_run` shows `rateHold`, `start_step` is refused with the reason, and two events, `run.held` and
-   `run.released`, are emitted; both are in the Sidekick's default `watch`. Prompts tell them not to start, retry, restart or cancel because of a hold.
+   `run.released`, are emitted; both are in the Project Playbooks Manager's default `watch`. Prompts tell them not to start, retry, restart or cancel because of a hold.
 9. **UI.** The run tab says "on hold" and its menu says why, the provider and window and when the plugin looks again, with
    "Continue anyway" for a quota hold; the Playbooks screen status line says it too. An open human gate always shows first and is never hidden by a hold.
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAX_FILE_BYTES } from "../shared/attachments";
 
-/** Where the Sidekick's pasted files are saved: a temp dir, one folder per upload. */
+/** Where the ProjectPlaybooksManager's pasted files are saved: a temp dir, one folder per upload. */
 export const ATTACHMENTS_DIR = path.join(tmpdir(), "paseo-playbooks-attachments");
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 

@@ -19,7 +19,7 @@ Some projects want only a profile's playbooks, without the shared catalog in the
 - **Effect.** When off, the default repository's playbooks, roles and defaults (both the primary and
   the legacy folder) are not loaded: its playbooks leave the catalog, the panel and the agent tools.
   Active profiles are unaffected and still resolve only their own resources. Runs already started keep
-  their resolved playbook. The Sidekick (`sidekick/`) is read separately and is not affected.
+  their resolved playbook. The Project Playbooks Manager (`project_manager/`) is read separately and is not affected.
 - **RPCs.** `playbooks.set-profile` accepts `profile: "default"` (it was a no-op). The repositories
   offered (`playbooks.list`, `playbooks.list-profiles`) now list `default` first as a `ProfileInfo`
   with its playbook count and active flag. `LoadResult` gains `defaultActive`; `loadPlaybooks` takes an

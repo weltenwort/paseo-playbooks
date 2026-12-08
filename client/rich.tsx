@@ -47,7 +47,7 @@ function Picture({ theme, uri, alt, onError }: { theme: Theme; uri: string; alt:
   return (
     <Image
       source={{ uri }}
-      accessibilityLabel={t("sidekick.rich.alt", { alt })}
+      accessibilityLabel={t("project_manager.rich.alt", { alt })}
       resizeMode="contain"
       onError={onError}
       style={{ width: "100%", height: IMAGE_HEIGHT, borderRadius: 6, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1 }}
@@ -59,11 +59,11 @@ function ImageView({ theme, alt, source }: { theme: Theme; alt: string; source: 
   const { t } = useTranslation(messages);
   const [failed, setFailed] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const failure = (reason: string) => <Note theme={theme} text={t("sidekick.rich.failed", { reason })} />;
-  if (failed) return failure(t("sidekick.rich.reasonRead"));
+  const failure = (reason: string) => <Note theme={theme} text={t("project_manager.rich.failed", { reason })} />;
+  if (failed) return failure(t("project_manager.rich.reasonRead"));
   switch (source.kind) {
     case "blocked":
-      return failure(t(`sidekick.rich.${REASONS[source.reason]}`));
+      return failure(t(`project_manager.rich.${REASONS[source.reason]}`));
     case "data":
       return <Picture theme={theme} uri={source.uri} alt={alt} onError={() => setFailed(true)} />;
     case "local":
@@ -74,9 +74,9 @@ function ImageView({ theme, alt, source }: { theme: Theme; alt: string; source: 
       ) : (
         <View style={{ gap: 4, alignItems: "flex-start" }}>
           <Pressable accessibilityRole="button" onPress={() => setConfirmed(true)} style={{ borderRadius: 7, borderWidth: 1, borderColor: theme.colors.border, paddingHorizontal: 12, paddingVertical: 6 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>{t("sidekick.rich.load", { host: source.host })}</Text>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>{t("project_manager.rich.load", { host: source.host })}</Text>
           </Pressable>
-          <Note theme={theme} text={alt ? `${alt} · ${t("sidekick.rich.loadHint")}` : t("sidekick.rich.loadHint")} />
+          <Note theme={theme} text={alt ? `${alt} · ${t("project_manager.rich.loadHint")}` : t("project_manager.rich.loadHint")} />
         </View>
       );
   }
@@ -99,8 +99,8 @@ function LocalImage({ theme, path, alt }: { theme: Theme; path: string; alt: str
     // `read` changes identity between renders; the path alone decides when to read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
-  if (state.status === "loading") return <Note theme={theme} text={t("sidekick.rich.loading")} />;
-  if (state.status === "error") return <Note theme={theme} text={t("sidekick.rich.failed", { reason: t("sidekick.rich.reasonRead") })} />;
+  if (state.status === "loading") return <Note theme={theme} text={t("project_manager.rich.loading")} />;
+  if (state.status === "error") return <Note theme={theme} text={t("project_manager.rich.failed", { reason: t("project_manager.rich.reasonRead") })} />;
   return <Picture theme={theme} uri={state.uri} alt={alt} onError={() => setState({ status: "error" })} />;
 }
 
@@ -124,7 +124,7 @@ function TableView({ theme, block }: { theme: Theme; block: Extract<RichBlock, {
           ))}
         </View>
       </ScrollView>
-      {block.truncated ? <Note theme={theme} text={t("sidekick.rich.tableTruncated")} /> : null}
+      {block.truncated ? <Note theme={theme} text={t("project_manager.rich.tableTruncated")} /> : null}
     </View>
   );
 }

@@ -1,4 +1,4 @@
-/** What the Sidekick composer accepts from the human: limits, the image/file split and the prompt text. */
+/** What the ProjectPlaybooksManager composer accepts from the human: limits, the image/file split and the prompt text. */
 
 /** Image types agents take as image content blocks (what Paseo's own composer sends). */
 export const IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;

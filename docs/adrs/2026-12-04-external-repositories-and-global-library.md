@@ -32,6 +32,9 @@ off. An external repository is a versioned clone, there can be several, and a ru
 - **Script lookup for a daemon-side step:** the run's own copy comes first (`refresh_scripts`, or an external
   repository's copy taken at start). Then comes an absolute path as it is (`@global`, or an external folder when
   there is no copy), then the worktree, then the workspace.
+- **Verified launches** (`2026-12-05-verified-project-launch.md`): a Project Playbooks Manager's start from the
+  verified origin commit records an external playbook's definition as `external`, with the clone's HEAD, as it records
+  `@global` as `global`. Neither is read from that commit's tree.
 - **Shared user-config writes:** every write (a profile, `default` or `@global` toggle, or a repository change)
   refuses to overwrite a file that does not parse, writes through its own temp file, then clears the parsed-config
   cache and the display cache.

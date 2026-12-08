@@ -44,7 +44,7 @@ export type UsageRow = z.infer<typeof UsageRowSchema>;
 export const AgentUsageSchema = z.object({
   agentId: z.string(),
   title: z.string(),
-  /** step, decider, manager, sidekick or other (any agent outside the runs). */
+  /** step, decider, manager, project_manager or other (any agent outside the runs). */
   kind: z.string(),
   role: z.string().nullable(),
   model: z.string().nullable(),

@@ -2,7 +2,7 @@ import { defineTranslations } from "@getpaseo/plugin/client";
 import { cardsEn, cardsFr, cardsZh } from "./i18n-cards";
 import { detailEn, detailFr, detailZh } from "./i18n-detail";
 import { analyticsEn, analyticsFr, analyticsZh } from "./i18n-analytics";
-import { sidekickEn, sidekickFr, sidekickZh } from "./i18n-sidekick";
+import { projectManagerEn, projectManagerFr, projectManagerZh } from "./i18n-project_manager";
 import { graphEn, graphFr, graphZh } from "./i18n-graph";
 import { burnEn, burnFr, burnZh } from "./i18n-burn";
 import { shellEn, shellFr, shellZh } from "./i18n-shell";
@@ -52,6 +52,11 @@ export const messages = defineTranslations({
       },
       form: {
         runPlaybook: "Run Playbook",
+        waitingForWorkspace: "Waiting for the workspace before starting the Playbook Manager…",
+        managerPreparing: "Waiting for workspace",
+        managerStarting: "Starting manager",
+        managerPreflightFailed: "Workspace preparation failed",
+        managerLaunchFailed: "Manager launch unconfirmed",
         runPlaybookHint: "Run Playbook: start a playbook in a new workspace",
         runPlaybookUnavailable: "Run Playbook unavailable: {{reason}}",
         loadingPlaybooks: "Loading playbooks",
@@ -214,7 +219,7 @@ export const messages = defineTranslations({
       cards: cardsEn,
       detail: detailEn,
       analytics: analyticsEn,
-      sidekick: sidekickEn,
+      project_manager: projectManagerEn,
       shell: shellEn,
       graph: graphEn,
     },
@@ -253,6 +258,11 @@ export const messages = defineTranslations({
       },
       form: {
         runPlaybook: "Lancer un playbook",
+        waitingForWorkspace: "En attente de l’espace de travail avant le démarrage du gestionnaire…",
+        managerPreparing: "En attente de l’espace de travail",
+        managerStarting: "Démarrage du gestionnaire",
+        managerPreflightFailed: "Échec de la préparation de l’espace de travail",
+        managerLaunchFailed: "Lancement du gestionnaire non confirmé",
         runPlaybookHint: "Lancer un playbook : démarrer un playbook dans un nouvel espace de travail",
         runPlaybookUnavailable: "Lancer un playbook indisponible : {{reason}}",
         loadingPlaybooks: "Chargement des playbooks",
@@ -415,7 +425,7 @@ export const messages = defineTranslations({
       cards: cardsFr,
       detail: detailFr,
       analytics: analyticsFr,
-      sidekick: sidekickFr,
+      project_manager: projectManagerFr,
       shell: shellFr,
       graph: graphFr,
     },
@@ -453,6 +463,11 @@ export const messages = defineTranslations({
       },
       form: {
         runPlaybook: "运行 Playbook",
+        waitingForWorkspace: "正在等待工作区就绪，然后启动剧本管理器…",
+        managerPreparing: "正在等待工作区",
+        managerStarting: "正在启动管理器",
+        managerPreflightFailed: "工作区准备失败",
+        managerLaunchFailed: "管理器启动未确认",
         runPlaybookHint: "运行 Playbook：在新工作区中开始一个 playbook",
         runPlaybookUnavailable: "无法运行 Playbook：{{reason}}",
         loadingPlaybooks: "正在加载 playbook",
@@ -615,7 +630,7 @@ export const messages = defineTranslations({
       cards: cardsZh,
       detail: detailZh,
       analytics: analyticsZh,
-      sidekick: sidekickZh,
+      project_manager: projectManagerZh,
       shell: shellZh,
       graph: graphZh,
     },

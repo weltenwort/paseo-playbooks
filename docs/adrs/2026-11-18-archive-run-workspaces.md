@@ -3,7 +3,7 @@
 ## Status
 
 Accepted, except the unpushed-commits keep: Superseded by [2026-12-01-archive-ignores-unpushed-commits.md](2026-12-01-archive-ignores-unpushed-commits.md). Supersedes the "default false" point (2) of `2026-11-17-archive-workspace-with-run.md`; the rest of that
-decision stands. Relates to `2026-11-18-sidekick-subagent-workspace-archive.md`, which keeps archiving the hidden
+decision stands. Relates to `2026-11-18-project_manager-subagent-workspace-archive.md`, which keeps archiving the hidden
 subagent workspaces about 10 minutes after they finish.
 
 ## Context
@@ -23,7 +23,7 @@ archived and ended runs piled up in the Paseo panel and on disk (about 15 stale 
    (active for the timed path, not archived for the explicit path), when an agent runs or waits on a permission, or
    when it holds an agent that is not a run's. The timed path records a refusal once and does not retry; archiving the
    run later tries again.
-4. Hidden Sidekick subagent workspaces are unchanged.
+4. Hidden Project Playbooks Manager subagent workspaces are unchanged.
 
 ## Consequences
 

@@ -37,7 +37,7 @@ export async function fetchAllWorkspaces(paseo: PaseoApi): Promise<WorkspaceInfo
     return all;
   };
   // Only a host that positively lacks background workspaces gets the plain list. Any other failure (timeout, network)
-  // propagates: the plain list omits hidden Sidekick workspaces, and a partial list must never stand for the whole.
+  // propagates: the plain list omits hidden ProjectPlaybooksManager workspaces, and a partial list must never stand for the whole.
   return listAll({ includeBackground: true }).catch((error: unknown) => {
     if (error instanceof Error && error.message === BACKGROUND_UNSUPPORTED) return listAll(undefined);
     throw error;

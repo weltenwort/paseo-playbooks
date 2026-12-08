@@ -38,5 +38,5 @@ and `list_events` replay are the bus's own.
 
 - A manager can wait on `step.completed { runId, stepId }` or `run.completed { runId }` instead of
   polling.
-- More messages for subscribers of `step.*` or `*`; the default Sidekick `watch` list is unchanged.
+- More messages for subscribers of `step.*` or `*`; the default Project Playbooks Manager `watch` list is unchanged.
 - An event is lost if the daemon is down when the transition happens (as for gate events).

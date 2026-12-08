@@ -7,7 +7,7 @@ import { describeCondition, isWaiting, needsReview, waitsForHuman } from "../sha
 import { gatesOnBehalfSetting, loadPlaybooks } from "./loader";
 import { gateListing } from "./overseer";
 import { Runtime } from "./runtime";
-import { sidekickPrompt } from "./sidekick";
+import { projectManagerPrompt } from "./project_manager";
 import { deferGateTool } from "./tools";
 import { RunStore } from "./store";
 
@@ -80,7 +80,7 @@ describe("gate deferral", () => {
       await mkdir(path.join(ctx.dir, ".paseo/plugins/playbooks/defaults"), { recursive: true });
       await writeFile(path.join(ctx.dir, ".paseo/plugins/playbooks/defaults/main.yaml"), defaults);
     }
-    const registry = (ctx.runtime as unknown as { sidekickRegistry: { findByAgent: (id: string) => Promise<unknown> } }).sidekickRegistry;
+    const registry = (ctx.runtime as unknown as { projectManagerRegistry: { findByAgent: (id: string) => Promise<unknown> } }).projectManagerRegistry;
     registry.findByAgent = async (id: string) => (id === "sk" ? { projectId: "p", record: {} } : id === "other-sk" ? { projectId: "q", record: {} } : null);
     const run = await ctx.runtime.startPlaybook(manager, "main", {});
     const gate = await ctx.runtime.requestGate("m", run.id, "approve", "Ship it?", "");
@@ -121,12 +121,12 @@ describe("gate deferral", () => {
     await expect(runtime.deferGateOnBehalf({ id: "m", title: null, parentAgentId: null }, { runId: run.id, gateId: gate.id, reason: "x", condition: { kind: "manual", note: "" }, initiative: "agent" })).rejects.toThrow(/outside the runs/);
   });
 
-  it("documents in the tool and the Sidekick prompt that sensitive gates stay with the human", () => {
+  it("documents in the tool and the ProjectPlaybooksManager prompt that sensitive gates stay with the human", () => {
     const tool = deferGateTool({} as Runtime);
     expect(tool.description).toMatch(/initiative agent/);
     expect(tool.description).toMatch(/secrets or credentials, IAM, auth or permissions, data loss or migrations, billing, production/);
     expect(tool.description).toMatch(/never claim the human asked/i);
-    const prompt = sidekickPrompt({ projectId: "p", label: "Shop", root: "/work/shop", watch: [] }, null);
+    const prompt = projectManagerPrompt({ projectId: "p", label: "Shop", root: "/work/shop", watch: [] }, null);
     expect(prompt).toMatch(/On your own judgment \(initiative agent\)/);
     expect(prompt).toMatch(/secrets, credentials, IAM, auth or permissions, data loss, billing, production go\/no-go/);
     expect(prompt).toMatch(/tell the human/i);
@@ -144,11 +144,11 @@ describe("gate deferral", () => {
     await expect(defer({ condition: { kind: "gate_decided", runId: run.id, gateId: gate.id } })).rejects.toThrow(/its own decision/);
   });
 
-  it("is refused for the run's own agents, another project's Sidekick, and with on_behalf: deny", async () => {
+  it("is refused for the run's own agents, another project's ProjectPlaybooksManager, and with on_behalf: deny", async () => {
     const { runtime, store, run, gate } = await open();
     const input = { runId: run.id, gateId: gate.id, reason: "later", condition: { kind: "manual" as const, note: "" } };
     await expect(runtime.deferGateOnBehalf({ id: "m", title: null, parentAgentId: null }, input)).rejects.toThrow(/outside the runs/);
-    await expect(runtime.deferGateOnBehalf({ id: "other-sk", title: null, parentAgentId: null }, input)).rejects.toThrow(/not a run of this Sidekick's project/);
+    await expect(runtime.deferGateOnBehalf({ id: "other-sk", title: null, parentAgentId: null }, input)).rejects.toThrow(/not a run of this ProjectPlaybooksManager's project/);
     expect(gateOf(store, run.id).deferral ?? null).toBeNull();
     const denied = await open("gates: { on_behalf: deny }\n");
     await expect(denied.runtime.deferGateOnBehalf(coordinator, { ...input, runId: denied.run.id, gateId: denied.gate.id })).rejects.toThrow(/turned off/);

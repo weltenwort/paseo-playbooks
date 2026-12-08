@@ -38,7 +38,7 @@ All new options sit in blocks under `warden.pr_checks` (still `defaults/main.yam
   old behaviour is unchanged. Both patterns are validated when the file loads.
 - **`failed_run: { playbooks: [ids], within: 24h }`, check `run_failed`.** A run of one of the listed playbooks (by id: the user
   chooses which are hand-off or release kinds) that is `failed`, or has a step in `failed`, within `within` of the failure, is
-  proposed to the Sidekick with the run id, the failing step and the error text (the run's failure, else the step's report summary,
+  proposed to the Project Playbooks Manager with the run id, the failing step and the error text (the run's failure, else the step's report summary,
   last message or summary, cut at 400 characters). It has no PR, so it needs no `gh` read: with only `failed_run` set, none is made.
   Like the others it only proposes (read the run, retry or restart if the cause is transient, tell the human what broke).
 
@@ -49,7 +49,7 @@ All new options sit in blocks under `warden.pr_checks` (still `defaults/main.yam
 - More `gh` calls per pass: one list per repository, and one API call per repository and base branch with `from_ruleset`.
 - Ownership across repositories remains a heuristic: a run that has opened no PR yet and shares a branch name with a PR in another
   repository still reads as its owner.
-- `run_failed` is not a PR check; it sits under `pr_checks` so the Sidekick gets one message through the one path, with the same
+- `run_failed` is not a PR check; it sits under `pr_checks` so the Project Playbooks Manager gets one message through the one path, with the same
   deduplication, file and cooldown. The `WardenCheck` type gains `run_failed`; the `WardenPrConfig` type gains `repos` and
   `failedRuns` and its `requiredChecks` and `reviewFindings` gain fields (run files are unaffected: it is configuration, not run
   state).

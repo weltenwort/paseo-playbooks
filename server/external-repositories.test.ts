@@ -9,7 +9,7 @@ import { expandHome, readExternalRepositories, setExternalRepository, setProject
 import { pluginDataDir } from "./data-dir";
 import { GLOBAL_REPO } from "../shared/repos";
 import { chooseDefinition, resolveForNewRun } from "./fresh";
-import { gatesOnBehalfSetting, hasPlaybooks, playbookAccess, listExternalRepositories, loadPlaybooks, loadRepositoryFolder, loadSidekick, projectProfiles } from "./loader";
+import { gatesOnBehalfSetting, hasPlaybooks, playbookAccess, listExternalRepositories, loadPlaybooks, loadRepositoryFolder, loadProjectPlaybooksManager, projectProfiles } from "./loader";
 import { Runtime } from "./runtime";
 import { createStarter } from "./starter";
 import { RunStore } from "./store";
@@ -209,23 +209,23 @@ describe("external repositories: loading", () => {
   });
 });
 
-describe("external repositories: Sidekick", () => {
-  it("supplies the Sidekick when the project has none, and yields to the project's", async () => {
-    const repo = await repository({ "sidekick/instructions.md": "external sidekick" });
+describe("external repositories: Project Playbooks Manager", () => {
+  it("supplies the Project Playbooks Manager when the project has none, and yields to the project's", async () => {
+    const repo = await repository({ "project_manager/instructions.md": "external manager" });
     await writeConfig(`repositories:\n  mine: { path: ${repo} }\n`);
-    const alone = await loadSidekick(await workspace());
-    expect(alone).toMatchObject({ configured: true, profile: "mine", instructions: "external sidekick", errors: [] });
-    const own = await loadSidekick(await workspace({ [`${BASE}/sidekick/instructions.md`]: "project sidekick" }));
-    expect(own).toMatchObject({ configured: true, profile: null, instructions: "project sidekick" });
+    const alone = await loadProjectPlaybooksManager(await workspace());
+    expect(alone).toMatchObject({ configured: true, profile: "mine", instructions: "external manager", errors: [] });
+    const own = await loadProjectPlaybooksManager(await workspace({ [`${BASE}/project_manager/instructions.md`]: "project manager" }));
+    expect(own).toMatchObject({ configured: true, profile: null, instructions: "project manager" });
     expect(own.warnings.join("\n")).toMatch(/external repository `mine` is ignored/);
   });
 
-  it("ignores the Sidekick and playbooks of a profile named like an external repository", async () => {
-    const repo = await repository({ "sidekick/instructions.md": "external sidekick" });
+  it("ignores the Project Playbooks Manager and playbooks of a profile named like an external repository", async () => {
+    const repo = await repository({ "project_manager/instructions.md": "external manager" });
     await writeConfig(`repositories:\n  ops: { path: ${repo} }\n`);
     const dir = await tempDir();
-    await put(dir, { [`${BASE}/profiles/ops/sidekick/instructions.md`]: "profile sidekick", [`${BASE}/profiles/ops/x.yaml`]: PLAYBOOK("coder") });
-    expect(await loadSidekick(dir, { activeProfiles: ["ops"] })).toMatchObject({ profile: "ops", instructions: "external sidekick" });
+    await put(dir, { [`${BASE}/profiles/ops/project_manager/instructions.md`]: "profile manager", [`${BASE}/profiles/ops/x.yaml`]: PLAYBOOK("coder") });
+    expect(await loadProjectPlaybooksManager(dir, { activeProfiles: ["ops"] })).toMatchObject({ profile: "ops", instructions: "external manager" });
     expect(await playbookAccess(dir)).toBe("external");
   });
 });

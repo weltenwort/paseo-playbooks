@@ -30,7 +30,7 @@ The metric added by the previous ADR (quota per hour of agent time) needed a use
 Added the same day. The first release was panel only, but an agent (a coordinator) has no way to call a plugin RPC, and had to edit `rate-history.json` by hand with the plugin disabled. So:
 
 - **Tool.** `reset_burn_rate { playbook?, step?, all? }`, with the same semantics and live effects as the RPC (hard reset, step reset, idempotent, runs lose their need, held runs released at once, `@resets`, event `quota.burn_rate_reset`). Exactly one of `playbook` (+ optional `step`) or `all: true` must be given; anything else is a validation error. The tool description says it deletes learned data and that runs are unpaced until measured again.
-- **Who.** Like `set_run_priority` and `set_run_quota_exempt`: in `MANAGER_TOOL_NAMES` and in the run tools the Sidekick gets, never a step agent's tools. The event and the log carry `by` (`agent <id>` for the tool, the tab's name for the panel).
+- **Who.** Like `set_run_priority` and `set_run_quota_exempt`: in `MANAGER_TOOL_NAMES` and in the run tools the Project Playbooks Manager gets, never a step agent's tools. The event and the log carry `by` (`agent <id>` for the tool, the tab's name for the panel).
 - **All.** `all: true` (tool, and RPC `quota.reset_burn_rate { all: true }`) resets every playbook that has a learned row or step duration, one event per playbook; the tool result lists the counts erased per playbook (`entries`, `steps`, `ms`) with their total, the RPC returns the total.
 - **UI.** A *Reset all* link at the top of the per-playbook Burn rate section, with the same inline two-step confirmation and the caption "Erases the learned burn rate of every playbook. They run without limits until measured again."
 

@@ -17,7 +17,7 @@ const execute = (input: Record<string, unknown>, caller = agent) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(loadPlaybooks).mockResolvedValue({ exists: true, entries: [], sidekick: { configured: false, errors: [] } } as unknown as Awaited<ReturnType<typeof loadPlaybooks>>);
+  vi.mocked(loadPlaybooks).mockResolvedValue({ exists: true, entries: [], project_manager: { configured: false, errors: [] } } as unknown as Awaited<ReturnType<typeof loadPlaybooks>>);
   vi.mocked(resolveForNewRun).mockResolvedValue([]);
 });
 

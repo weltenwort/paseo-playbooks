@@ -6,7 +6,7 @@ import { DEFAULT_MANAGER_NUDGE, GateSchema, type Gate } from "../shared/types";
 import { newRun, startAttempt } from "./engine";
 import { loadPlaybooks } from "./loader";
 import { nudgeInterval } from "./manager-watch";
-import { DEFAULT_SIDEKICK_WATCH } from "./loader";
+import { DEFAULT_PROJECT_PLAYBOOKS_MANAGER_WATCH } from "./loader";
 import { Runtime } from "./runtime";
 import { RunStore } from "./store";
 
@@ -307,7 +307,7 @@ describe("the manager watchdog", () => {
     expect(by("typo").errors.length).toBeGreaterThan(0);
   });
 
-  it("is in the Sidekick's default subscription", () => {
-    expect(DEFAULT_SIDEKICK_WATCH).toEqual(expect.arrayContaining(["step.waiting_manager_stuck", "manager.question_pending"]));
+  it("is in the ProjectPlaybooksManager's default subscription", () => {
+    expect(DEFAULT_PROJECT_PLAYBOOKS_MANAGER_WATCH).toEqual(expect.arrayContaining(["step.waiting_manager_stuck", "manager.question_pending"]));
   });
 });

@@ -1,8 +1,8 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { invalidateDisplayCache } from "./display-cache";
-import { hasOwnPlaybooks, loadSidekick, PLAYBOOKS_DIRS } from "./loader";
-import { SIDEKICK_STARTER_FILES } from "./sidekick";
+import { hasOwnPlaybooks, loadProjectPlaybooksManager, PLAYBOOKS_DIRS } from "./loader";
+import { PROJECT_PLAYBOOKS_MANAGER_STARTER_FILES } from "./project_manager";
 import { UserError } from "./runtime";
 
 /** The starter playbook that "Create an example playbook" writes. Small on purpose: a step, a gate, a loop back. */
@@ -63,12 +63,12 @@ export async function createStarter(workspaceDir: string): Promise<string[]> {
 }
 
 /**
- * Writes the starter `sidekick/` files into the project's playbooks folder (the first that exists, else the
+ * Writes the starter `project_manager/` files into the project's playbooks folder (the first that exists, else the
  * default one), and returns the files created, relative to the project. Never overwrites: a project that
- * already has a `sidekick/` folder is an error.
+ * already has a `project_manager/` folder is an error.
  */
-export async function createSidekickStarter(projectDir: string): Promise<string[]> {
-  if ((await loadSidekick(projectDir)).configured) throw new UserError("this project already has Sidekick files");
+export async function createProjectPlaybooksManagerStarter(projectDir: string): Promise<string[]> {
+  if ((await loadProjectPlaybooksManager(projectDir)).configured) throw new UserError("this project already has ProjectPlaybooksManager files");
   let root: string = PLAYBOOKS_DIRS[0];
   for (const relDir of PLAYBOOKS_DIRS) {
     if (await stat(path.join(projectDir, relDir)).then((info) => info.isDirectory(), () => false)) {
@@ -77,7 +77,7 @@ export async function createSidekickStarter(projectDir: string): Promise<string[
     }
   }
   const created: string[] = [];
-  for (const [name, text] of Object.entries(SIDEKICK_STARTER_FILES)) {
+  for (const [name, text] of Object.entries(PROJECT_PLAYBOOKS_MANAGER_STARTER_FILES)) {
     const file = path.join(projectDir, root, name);
     await mkdir(path.dirname(file), { recursive: true });
     try {
