@@ -4,9 +4,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as engine from "./engine";
 import { loadPlaybooks } from "./loader";
+import { git } from "./git";
 import { Runtime } from "./runtime";
 import { RunStore } from "./store";
-import { managerTools } from "./tools";
+import { managerTools, runTools, validateTool } from "./tools";
 
 const EXAMPLES = path.resolve(__dirname, "..", "examples");
 const temps: string[] = [];
@@ -18,7 +19,7 @@ afterEach(async () => {
 
 const STEPS = "steps:\n  - id: a\n    role: { name: implementer, agent: { provider: claude, model: claude-haiku-5-5 } }\n";
 
-async function setup(opts: { createGate?: Promise<void>; createFails?: { value: boolean } } = {}) {
+async function setup(opts: { createGate?: Promise<void>; createFails?: { value: boolean }; managerWaiting?: boolean } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "start-iso-"));
   temps.push(dir);
   const root = path.join(dir, ".paseo/plugins/playbooks");
@@ -28,22 +29,38 @@ async function setup(opts: { createGate?: Promise<void>; createFails?: { value: 
   await writeFile(path.join(root, "plain.yaml"), `title: Plain\ninputs:\n  n: { type: string, default: x }\n${STEPS}`);
   const store = new RunStore(path.join(dir, "runs"));
   await store.init();
-  const managers: Array<{ workspaceId: string; title: string }> = [];
+  const managers: Array<{ workspaceId: string; title: string; parent?: string | undefined }> = [];
   const newWorkspaces: string[] = [];
+  const archived: string[] = [];
+  const send = vi.fn(async (_text: string, _options: { activeTurnBehavior: string }) => undefined);
   const workspaceFor = (id: string) => ({
     id,
     projectId: "p",
     workspaceDirectory: dir,
     projectRootPath: dir,
+    setMetadata: async () => undefined,
+    archive: async () => {
+      archived.push(id);
+      await runtime.onWorkspaceArchived(id);
+    },
+    terminals: {
+      create: async ({ args }: { args: string[] }) => ({
+        capture: async () => ({ lines: [args.at(-1)] }),
+        kill: async () => undefined,
+      }),
+    },
     agents: {
-      create: async (input: { title: string }) => {
-        managers.push({ workspaceId: id, title: input.title });
+      create: async (input: { title: string; parent?: string }) => {
+        managers.push({ workspaceId: id, title: input.title, parent: input.parent });
         return { id: `mgr-${managers.length}`, send: async () => undefined };
       },
     },
   });
   const paseo = {
-    agents: { ref: (agentId: string) => ({ refresh: async () => ({ agent: { id: agentId, status: "idle", provider: "claude", model: null, archivedAt: null, pendingPermissions: [] } }), send: async () => undefined, archive: async () => undefined }) },
+    agents: {
+      list: async () => ({ entries: [] }),
+      ref: (agentId: string) => ({ refresh: async () => ({ agent: { id: agentId, workspaceId: "ws-user", cwd: dir, parentAgentId: agentId === "child" ? "agent" : null, status: "idle", provider: "claude", model: null, archivedAt: null, pendingPermissions: opts.managerWaiting && agentId.startsWith("mgr-") ? [{ id: "request" }] : [] } }), send, reload: async () => undefined, archive: async () => undefined }),
+    },
     workspaces: {
       ref: (id: string) => ({ ...workspaceFor(id), refresh: async () => workspaceFor(id) }),
       create: async () => {
@@ -56,17 +73,17 @@ async function setup(opts: { createGate?: Promise<void>; createFails?: { value: 
     },
     providers: { listModels: async (provider: string) => ({ provider, models: [{ id: "claude-haiku-5-5" }] }) },
   };
-  const runtime = new Runtime(store);
+  const runtime = new Runtime(store, { autoStartAgents: false, debounceMs: 0 });
   runtimes.push(runtime);
   await runtime.attach(paseo as never);
   vi.spyOn(runtime, "isProjectPlaybooksManager").mockImplementation(async (id: string) => id === "project_manager");
   const start = managerTools(runtime).find((tool) => tool.name === "start_playbook")!;
   const call = (agentId: string, workspaceId: string | null, input: Record<string, unknown>) =>
     (start.execute as (input: unknown, ctx: unknown) => Promise<{ isError?: boolean; text: string; structuredContent?: { workspaceId: string; runId?: string; reused?: boolean; reason?: string; status?: string } }>)(
-      { inputs: {}, autoStart: true, ...input },
+      { inputs: {}, autoStart: true, waitForPreflightMs: 0, ...input },
       { agent: { id: agentId, workspaceId, cwd: dir } },
     );
-  return { call, managers, newWorkspaces, store, dir };
+  return { call, managers, newWorkspaces, store, dir, runtime, paseo, archived, send };
 }
 
 describe("start_playbook and isolation: worktree", () => {
@@ -91,6 +108,51 @@ describe("start_playbook and isolation: worktree", () => {
     expect(managers.every((m) => m.workspaceId === "ws-user")).toBe(true);
   });
 
+  it.each([EXAMPLES, path.resolve(__dirname, "..")])("validates the routed playbook through MCP in %s", async (dir) => {
+    const { runtime } = await setup();
+    const tool = validateTool(runtime);
+    const result = await tool.execute(tool.input.parse({ path: dir, playbookId: "route-model" }), { agent: { workspaceId: null } } as never);
+    expect(result.structuredContent).toMatchObject({ results: [{ id: "route-model", valid: true, errors: [] }] });
+  });
+
+  it("starts a child manager under the caller and subscribes the caller before kickoff", async () => {
+    const { call, dir, managers, newWorkspaces, runtime, store, send } = await setup();
+    await runtime.watchEvents();
+    const result = await call("agent", "ws-user", { playbook: "plain", attachToCaller: true, notifyOnCompletion: true });
+    expect(result.isError).toBeFalsy();
+    const runId = result.structuredContent!.runId!;
+    expect(managers).toEqual([{ workspaceId: "ws-user", title: "Playbook Manager · Plain", parent: "agent" }]);
+    expect(newWorkspaces).toEqual([]);
+    expect(await runtime.bus.list("agent")).toMatchObject([{ filter: { runId }, types: expect.arrayContaining(["run.completed", "run.failed", "run.canceled"]) }]);
+    const run = await runtime.startPlaybook({ id: "mgr-1", workspaceId: "ws-user", cwd: dir }, "plain", {});
+    expect(run).toMatchObject({ id: runId, managerAgentId: "mgr-1" });
+    await store.mutate(runId, (current) => {
+      const now = new Date().toISOString();
+      engine.startAttempt(current, "a", { agentId: "worker", brief: "", now, readonlySnapshot: null });
+      engine.completeStep(current, "a", { outcome: "success", summary: "Done", now });
+    });
+    await vi.waitFor(async () => {
+      await runtime.watchEvents(Date.now() + 60_000);
+      expect(send.mock.calls.some(([message]) => message.includes("run.completed") && message.includes(runId))).toBe(true);
+    });
+  });
+
+  it.each(["agent", "child"])("can use %s as the existing manager", async (managerAgentId) => {
+    const { call, managers, store } = await setup();
+    const result = await call("agent", "ws-user", { playbook: "plain", managerAgentId, autoStart: false });
+    expect(result.isError).toBeFalsy();
+    expect(store.get(result.structuredContent!.runId!)).toMatchObject({ managerAgentId, held: ["a"] });
+    expect(managers).toEqual([]);
+  });
+
+  it("refuses an agent outside the caller's tree", async () => {
+    const { call, managers } = await setup();
+    const result = await call("agent", "ws-user", { playbook: "plain", managerAgentId: "unrelated" });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("direct subagents");
+    expect(managers).toEqual([]);
+  });
+
   it("uses workspaceId instead of the caller's workspace", async () => {
     const { call, newWorkspaces } = await setup();
     const result = await call("agent", "ws-user", { playbook: "iso", workspaceId: "ws-other" });
@@ -102,14 +164,15 @@ describe("start_playbook and isolation: worktree", () => {
     const { call, newWorkspaces } = await setup();
     const result = await call("agent", "ws-user", { playbook: "iso", newWorkspace: true });
     expect(result.isError).toBeFalsy();
-    expect(newWorkspaces).toEqual(["new-1"]);
-    expect(result.structuredContent?.workspaceId).toBe("new-1");
+    expect(result.structuredContent).toMatchObject({ status: "preparing", workspaceId: null });
+    await vi.waitFor(() => expect(newWorkspaces).toEqual(["new-1"]));
   });
 
   it("a playbook without isolation still always starts in a new workspace, and newWorkspace: false is refused", async () => {
     const { call, newWorkspaces, managers } = await setup();
     const result = await call("agent", "ws-user", { playbook: "plain" });
-    expect(result.structuredContent?.workspaceId).toBe("new-1");
+    expect(result.structuredContent).toMatchObject({ status: "preparing" });
+    await vi.waitFor(() => expect(managers).toHaveLength(1));
     const refused = await call("agent", "ws-user", { playbook: "plain", newWorkspace: false });
     expect(refused.isError).toBe(true);
     expect(refused.text).toMatch(/isolation: \{ mode: worktree \}/);
@@ -120,17 +183,17 @@ describe("start_playbook and isolation: worktree", () => {
   it("a ProjectPlaybooksManager still gets a new workspace, even for an isolated playbook, unless it passes an existing workspaceId", async () => {
     const { call, newWorkspaces } = await setup();
     const fresh = await call("project_manager", "ws-hidden", { playbook: "iso" });
-    expect(fresh.structuredContent?.workspaceId).toBe("new-1");
+    expect(fresh.structuredContent).toMatchObject({ status: "preparing" });
     const refused = await call("project_manager", "ws-hidden", { playbook: "iso", newWorkspace: false });
     expect(refused.isError).toBe(true);
     const inPlace = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "a" }, workspaceId: "ws-user" });
     expect(inPlace.isError).toBeFalsy();
     expect(inPlace.structuredContent?.workspaceId).toBe("ws-user");
     const forced = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "b" }, workspaceId: "ws-user", newWorkspace: true });
-    expect(forced.structuredContent?.workspaceId).toBe("new-2");
+    expect(forced.structuredContent).toMatchObject({ status: "preparing" });
     const hidden = await call("project_manager", "ws-hidden", { playbook: "iso", workspaceId: "ws-hidden" });
     expect(hidden.isError).toBe(true);
-    expect(newWorkspaces).toEqual(["new-1", "new-2"]);
+    await vi.waitFor(() => expect(newWorkspaces).toEqual(["new-1", "new-2"]));
   });
 });
 
@@ -143,13 +206,13 @@ describe("start_playbook right after another start with the same inputs", () => 
     const runId = first.structuredContent!.runId;
     const again = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "7" } });
     expect(again.isError).toBeFalsy();
-    expect(again.structuredContent).toMatchObject({ runId, status: "starting", reused: true, reason: "same_inputs" });
+    expect(again.structuredContent).toMatchObject({ runId, reused: true, reason: "same_inputs" });
     expect(again.text).toMatch(/NOT started again/);
     expect(newWorkspaces).toEqual(["new-1"]);
-    expect(managers).toHaveLength(1);
+    await vi.waitFor(() => expect(managers).toHaveLength(1));
     const other = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "8" } });
     expect(other.structuredContent?.reused).toBe(false);
-    expect(newWorkspaces).toHaveLength(2);
+    await vi.waitFor(() => expect(newWorkspaces).toHaveLength(2));
   });
 
   it("treats inputs as identical whatever the key order, and defaults as the explicit default", async () => {
@@ -157,7 +220,7 @@ describe("start_playbook right after another start with the same inputs", () => 
     await call("project_manager", "ws-hidden", { playbook: "iso" });
     const again = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "x" } });
     expect(again.structuredContent?.reused).toBe(true);
-    expect(newWorkspaces).toHaveLength(1);
+    await vi.waitFor(() => expect(newWorkspaces).toHaveLength(1));
   });
 
   it("allow_duplicate: true starts a second run", async () => {
@@ -166,51 +229,131 @@ describe("start_playbook right after another start with the same inputs", () => 
     const second = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "7" }, allow_duplicate: true });
     expect(second.structuredContent?.reused).toBe(false);
     expect(second.structuredContent?.runId).not.toBe(first.structuredContent?.runId);
-    expect(newWorkspaces).toHaveLength(2);
+    await vi.waitFor(() => expect(newWorkspaces).toHaveLength(2));
   });
 
-  it("a retry made while the workspace is still being created (the tool call timed out) does not create a second workspace", async () => {
+  it("creates the run workspace from its configured origin branch while on a feature branch", async () => {
+    const { call, dir, paseo } = await setup();
+    await git(dir, ["init", "-b", "main"]);
+    await git(dir, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "main"]);
+    await git(dir, ["remote", "add", "origin", dir]);
+    await git(dir, ["switch", "-c", "feature"]);
+    await writeFile(path.join(dir, ".paseo/plugins/playbooks/plain.yaml"), `workspace: { base: origin/main }\n${STEPS}`);
+    const create = vi.spyOn(paseo.workspaces, "create");
+    const result = await call("agent", "ws-user", { playbook: "plain", waitForPreflightMs: 1_000 });
+    expect(result.structuredContent).toMatchObject({ status: "manager-started" });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      source: expect.objectContaining({ refName: "refs/remotes/origin/main" }),
+    }));
+    expect((await git(dir, ["branch", "--show-current"])).trim()).toBe("feature");
+  });
+
+  it("returns successful preflight only after dispatching the manager", async () => {
+    const { call, managers } = await setup();
+    const result = await call("agent", "ws-user", { playbook: "plain", waitForPreflightMs: 1_000 });
+    expect(result.structuredContent).toMatchObject({ status: "manager-started", workspaceId: "new-1" });
+    expect(managers).toHaveLength(1);
+  });
+
+  it("returns the failed launch and its cause within the wait budget", async () => {
+    const { call, managers } = await setup({ createFails: { value: true } });
+    const result = await call("agent", "ws-user", { playbook: "plain", waitForPreflightMs: 1_000 });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { status: "failed", error: "pod did not start" },
+    });
+    expect(managers).toHaveLength(0);
+  });
+
+  it("acknowledges and persists the run ID before workspace creation completes", async () => {
     let release!: () => void;
-    const createGate = new Promise<void>((resolve) => (release = resolve));
-    const { call, newWorkspaces } = await setup({ createGate });
-    const slow = call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "9" } });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const retry = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "9" } });
-    expect(retry.isError).toBeFalsy();
-    expect(retry.structuredContent).toMatchObject({ status: "starting", reused: true });
-    expect(retry.text).toMatch(/still being created/);
+    const createGate = new Promise<void>((resolve) => { release = resolve; });
+    const { call, newWorkspaces, runtime, managers } = await setup({ createGate });
+    const input = { playbook: "iso", inputs: { n: "9" }, request_id: "slow" };
+    const accepted = await call("project_manager", "ws-hidden", input);
+    const runId = accepted.structuredContent!.runId!;
+    expect(accepted.structuredContent).toMatchObject({ status: "preparing", workspaceId: null });
+    expect(newWorkspaces).toHaveLength(0);
+    expect(await runtime.pendingLaunch(runId)).toMatchObject({ status: "preparing", workspaceId: null });
+    const retry = await call("project_manager", "ws-hidden", input);
+    expect(retry.structuredContent).toMatchObject({ runId, reused: true, reason: "request_id" });
     release();
-    const done = await slow;
-    expect(done.structuredContent?.runId).toBe(retry.structuredContent?.runId);
-    expect(newWorkspaces).toHaveLength(1);
+    await vi.waitFor(async () => expect(await runtime.pendingLaunch(runId)).toMatchObject({ status: "manager-started", workspaceId: "new-1" }));
+    expect(managers).toHaveLength(1);
+    await vi.waitFor(() => expect(newWorkspaces).toHaveLength(1));
   });
 
-  it("a failed start leaves nothing behind: the retry really starts", async () => {
-    const createFails = { value: true };
-    const { call, newWorkspaces } = await setup({ createFails });
-    const failed = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "3" }, request_id: "r1" });
-    expect(failed.isError).toBe(true);
-    createFails.value = false;
-    const retry = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "3" }, request_id: "r1" });
-    expect(retry.isError).toBeFalsy();
-    expect(retry.structuredContent?.reused).toBe(false);
-    expect(newWorkspaces).toHaveLength(1);
-  });
-
-  it("request_id: the same id returns the same run, even with allow_duplicate, and waits for a start still going", async () => {
+  it("shows a reserved launch, links the manager waiting for permission, and gives way to the run record", async () => {
     let release!: () => void;
-    const createGate = new Promise<void>((resolve) => (release = resolve));
-    const { call, newWorkspaces } = await setup({ createGate });
-    const first = call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "5" }, request_id: "k" });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const retry = call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "5" }, request_id: "k", allow_duplicate: true });
+    const createGate = new Promise<void>((resolve) => { release = resolve; });
+    const { call, dir, runtime } = await setup({ createGate, managerWaiting: true });
+    const accepted = await call("project_manager", "ws-hidden", { playbook: "plain" });
+    const runId = accepted.structuredContent!.runId!;
+    try {
+      expect(await runtime.overviewLaunches()).toEqual([expect.objectContaining({ runId, workspaceId: null, waiting: false })]);
+    } finally {
+      release();
+    }
+    await vi.waitFor(async () => expect(await runtime.overviewLaunches()).toEqual([
+      expect.objectContaining({ runId, workspaceId: "new-1", managerAgentId: "mgr-1", waiting: true }),
+    ]));
+    expect((await runtime.startPlaybook({ id: "mgr-1", workspaceId: "new-1", cwd: dir }, "plain", {})).id).toBe(runId);
+    expect(await runtime.overviewLaunches()).toEqual([]);
+  });
+
+  it("delivers completion to a launch subscriber and keeps the outcome readable after workspace archive", async () => {
+    let release!: () => void;
+    const createGate = new Promise<void>((resolve) => { release = resolve; });
+    const { call, store, dir, runtime, archived, send } = await setup({ createGate });
+    await writeFile(path.join(dir, ".paseo/plugins/playbooks/plain.yaml"), `title: Plain\nworkspace: { archive: on_end }\n${STEPS}`);
+    const invoke = async (target: Runtime, name: string, input: unknown) => {
+      const tool = runTools(target).find((candidate) => candidate.name === name)!;
+      return tool.execute(tool.input.parse(input), { agent: { id: "hub", workspaceId: null } } as never);
+    };
+    const accepted = await call("project_manager", "ws-hidden", { playbook: "plain" });
+    expect(accepted.structuredContent).toMatchObject({ status: "preparing" });
+    const runId = accepted.structuredContent!.runId!;
+    const subscribe = (id: string) => invoke(runtime, "subscribe_events", { types: ["run.completed"], filter: { runId: id } });
+    expect((await subscribe("run_000000")).isError).toBe(true);
+    expect((await subscribe(runId)).structuredContent).toMatchObject({ subscription: { filter: { runId } } });
+    await runtime.watchEvents();
+
     release();
-    const [a, b] = await Promise.all([first, retry]);
-    expect(b.structuredContent).toMatchObject({ runId: a.structuredContent?.runId, reused: true, reason: "request_id" });
-    expect(newWorkspaces).toHaveLength(1);
-    const later = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "5" }, request_id: "k" });
-    expect(later.structuredContent).toMatchObject({ runId: a.structuredContent?.runId, reused: true });
-    const clash = await call("project_manager", "ws-hidden", { playbook: "iso", inputs: { n: "6" }, request_id: "k" });
+    await vi.waitFor(async () => expect(await runtime.pendingLaunch(runId)).toMatchObject({ status: "manager-started" }));
+    const run = await runtime.startPlaybook({ id: "mgr-1", workspaceId: "new-1", cwd: dir }, "plain", {});
+    expect(run.id).toBe(runId);
+    await store.mutate(runId, (current) => {
+      const now = new Date().toISOString();
+      engine.startAttempt(current, "a", { agentId: "step-agent", brief: "", now, readonlySnapshot: null });
+      engine.completeStep(current, "a", { outcome: "success", summary: "Filed both issues", now });
+    });
+    await runtime.onTurnEnded("hub", "completed");
+    await runtime.archivesSettled();
+    expect(archived).toEqual(["new-1"]);
+    expect(store.get(runId)?.workspaceArchive).toBe("done");
+    await runtime.watchEvents();
+    expect(send).toHaveBeenCalledWith(expect.stringContaining("run.completed"), expect.anything());
+
+    const reloaded = new RunStore(store.dir);
+    await reloaded.init();
+    const reader = new Runtime(reloaded);
+    runtimes.push(reader);
+    // The restarted reader has no agent API, so reading the outcome cannot reopen the manager.
+    const final = { status: "completed", steps: { a: { outcome: "success", summary: "Filed both issues" } } };
+    expect((await invoke(runtime, "get_run", { runId })).structuredContent).toMatchObject(final);
+    expect((await invoke(reader, "get_run", { runId })).structuredContent).toMatchObject(final);
+  });
+
+  it("reports a failed launch through its original request id", async () => {
+    const { call, newWorkspaces, runtime } = await setup({ createFails: { value: true } });
+    const input = { playbook: "iso", inputs: { n: "3" }, request_id: "r1" };
+    const first = await call("project_manager", "ws-hidden", input);
+    const runId = first.structuredContent!.runId!;
+    await vi.waitFor(async () => expect(await runtime.pendingLaunch(runId)).toMatchObject({ status: "failed" }));
+    const retry = await call("project_manager", "ws-hidden", input);
+    expect(retry.structuredContent).toMatchObject({ runId, status: "failed", reused: true });
+    expect(newWorkspaces).toHaveLength(0);
+    const clash = await call("project_manager", "ws-hidden", { ...input, inputs: { n: "6" } });
     expect(clash.isError).toBe(true);
     expect(clash.text).toMatch(/request_id/);
   });
@@ -227,7 +370,7 @@ describe("start_playbook right after another start with the same inputs", () => 
     const fresh = await call("agent", "ws-user", { playbook: "plain" });
     expect(fresh.structuredContent).toMatchObject({ reused: false });
     expect(fresh.structuredContent?.runId).not.toBe("run_old");
-    expect(newWorkspaces).toHaveLength(1);
+    await vi.waitFor(() => expect(newWorkspaces).toHaveLength(1));
   });
 });
 

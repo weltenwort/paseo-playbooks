@@ -22,6 +22,8 @@ The Playbooks panel makes the entire process visible across every workspace:
 
 ![The Playbooks panel showing a running Docs check playbook as a graph](assets/panel.png)
 
+For a playbook that creates a new run workspace, use `workspace: { base: origin/main }` to fetch and branch from that origin branch. Verified launches use their pinned commit. `start_playbook` waits up to five seconds for background preflight by default. A pending launch includes its run ID for `get_run`.
+
 ## Example
 
 This playbook implements a request, reviews and tests in parallel, and asks a human before
@@ -63,7 +65,9 @@ More: [the PR workflow](examples/.paseo/plugins/playbooks/pr.yaml),
 - **Playbook:** the versioned workflow graph.
 - **Role:** reusable instructions and agent settings.
 - **Step:** a role agent, a script, a gate, or a nested playbook.
+- Use `role.route` to select a step's provider, model and optional thinking setting from its declared inputs, including outputs wired from a prior step.
 - **Outcome:** a declared result that routes to a permitted step. Loops are bounded.
+- Each agent step resumes its own idle session on subsequent attempts within a run. Set `role.reentry: { reuse_agent: false }` to start a fresh agent each time. Each visit has a new attempt. If the session is unavailable or its execution context changed, the step starts a fresh agent with its saved outputs and the new feedback.
 - **Gate:** an explicit decision point; a person decides it in the panel or in chat.
 - **Run:** durable state, history, outputs, workspaces and recovery data; a failed step can be restarted without replaying the rest.
 - **Project Playbooks Manager** opens a project’s coordinator conversation from the Playbooks screen. It watches runs and proposes workflow changes in pull requests. Configure it with `project_playbooks_manager:` in `project_manager/project_manager.yaml`. Existing `project_manager:` blocks still work.

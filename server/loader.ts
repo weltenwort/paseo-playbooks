@@ -27,7 +27,7 @@ import type {
   VarValue,
   When,
 } from "../shared/types";
-import { AgentSettingsSchema, type AgentTarget, DEFAULT_EXHAUSTED_FOR_MS, DEFAULT_MANAGER_COMPACT, DEFAULT_MANAGER_MODE, DEFAULT_MANAGER_NUDGE, DEFAULT_PERMISSION_POLICY, DEFAULT_WARDEN, WARDEN_ACTIONS, type WardenConfig, type WardenPrConfig, type ManagerNudge, ManagerCompactSchema, ManagerModeSchema, type ManagerMode, type Isolation, type WakeOn, ScriptWhereSchema, type ScriptWhere, VarTypeSchema, VarValueSchema } from "../shared/types";
+import { AgentSettingsSchema, StepRouteSchema, type AgentTarget, DEFAULT_EXHAUSTED_FOR_MS, DEFAULT_MANAGER_COMPACT, DEFAULT_MANAGER_MODE, DEFAULT_MANAGER_NUDGE, DEFAULT_PERMISSION_POLICY, DEFAULT_WARDEN, WARDEN_ACTIONS, type WardenConfig, type WardenPrConfig, type ManagerNudge, ManagerCompactSchema, ManagerModeSchema, type ManagerMode, type Isolation, type WakeOn, ScriptWhereSchema, type ScriptWhere, VarTypeSchema, VarValueSchema } from "../shared/types";
 import { BusError, checkTypes, FilterValueSchema } from "./bus";
 import { JOB_TYPES } from "./job-events";
 import { OVERSIGHT_TYPES } from "./oversight-events";
@@ -176,6 +176,11 @@ const RawRoleStepSchema = z
     /** Archive the step's agents once it completes or its flow ends, and each attempt's once the next starts. Default true. */
     archive_agents: z.boolean().optional(),
     agent: RawAgentSchema.optional(),
+    route: StepRouteSchema.optional(),
+    reentry: z.object({
+      /** Reuse this step's previous idle agent on subsequent attempts. Defaults to true. */
+      reuse_agent: z.boolean(),
+    }).strict().optional(),
     pacing: RawPacingSchema.optional(),
     /** How the step's reported outcome is applied. */
     completion: z
@@ -392,6 +397,9 @@ const RawStepSchema = z.object({
     needs: z.array(z.string()).default([]),
     role: kindBlock(RawRoleStepSchema).optional(),
     pacing: z.unknown().refine((value) => value === undefined, "step pacing belongs under role.pacing").optional(),
+    route: z.unknown().refine((value) => value === undefined, "step route belongs under role.route").optional(),
+    reentry: z.unknown().refine((value) => value === undefined, "agent re-entry belongs under role.reentry").optional(),
+    reuse_agent: z.unknown().refine((value) => value === undefined, "reuse_agent belongs under role.reentry").optional(),
     gate: kindBlock(RawGateStepSchema).optional(),
     playbook: kindBlock(RawPlaybookStepSchema).optional(),
     script: kindBlock(RawScriptStepSchema).optional(),
@@ -489,6 +497,10 @@ const RawWorkspaceSchema = z
     /** Archive the workspace of a run that completed or was canceled this long after it ended (a duration such as 6h), or `never`. Default 6h. */
     /** Title of the workspace a run creates for itself: text with `{input}` placeholders filled from the run's inputs, e.g. `Ship {ticket}`. Without it: `<playbook title>: <first input>`. */
     title: z.string().min(1).optional(),
+    /** Origin branch used to create an ordinary run workspace. */
+    base: z.string().refine((value) => value.startsWith("origin/") && branchNameProblem(value.slice("origin/".length)) === null, {
+      message: "workspace.base must be an origin branch such as origin/main",
+    }).optional(),
     /** Metadata passed to the workspace creation (`metadata` of `workspaces.create`), for plugins that read it, e.g. `kubernetes-sandbox.execution`. String keys, JSON values, static (no templates). At most 20 keys and 4 KB of JSON. */
     metadata: z
       .record(z.string().min(1), z.json())
@@ -1346,7 +1358,7 @@ const ProjectManagerBlock = z
     thinking: z.string().optional(),
     /** Event types (or globs such as `gate.*`) it is subscribed to, for this project's runs. */
     watch: z.array(z.string().min(1)).min(1).optional(),
-    /** Provider and model of the subagents the ProjectPlaybooksManager creates (default: claude / claude-sonnet-5-5). */
+    /** Provider and model of the subagents the ProjectPlaybooksManager creates (default: claude / claude-sonnet-5-5 on Claude, otherwise the manager's target). */
     subagents: z
       .object({
         /** A tier of the profile's `defaults/main.yaml`; the subagents start on its first available target and move down its chain. */
@@ -2779,6 +2791,7 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
     if (rawStep.short_title !== undefined) step.shortTitle = rawStep.short_title;
     if (roleStep) {
       step.role = roleStep.name;
+      if (roleStep.route) step.route = roleStep.route;
       if (roleStep.pacing) step.paceOnHold = roleStep.pacing.on_hold;
     }
     if (autoOutcomes) step.autoComplete = [...new Set(autoOutcomes)];
@@ -2808,6 +2821,7 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
     if (autoStartResolved === false) step.autoStart = false;
     const notify = rawStep.manage?.notify ?? defaults.manage?.notify;
     if (notify === true && step.kind !== "gate") step.notify = true;
+    if (step.kind === "agent") step.reuseAgentOnReentry = roleStep?.reentry?.reuse_agent ?? true;
     const archiveAgents = roleStep?.archive_agents ?? defaults.role?.archive_agents;
     if (archiveAgents !== undefined && !isGate && !isScript) step.archiveAgents = archiveAgents;
     steps.push(step);
@@ -2997,6 +3011,7 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
     }
   }
 
+  if (singleton && pb.workspace?.base) err("workspace.base does not apply to a singleton: use singleton.branch");
   let isolation = resolveIsolation(pb.isolation, defaults.isolation);
   if (isolation.mode === "worktree" && singleton) {
     // The repository default never reaches a singleton (its batches share one pipeline workspace); asking for it there is an error.
@@ -3069,6 +3084,7 @@ async function loadPlaybook(folder: Folder, name: string, file: string, id: stri
       archiveWithRun: pb.workspace?.archive_with_run ?? defaults.workspace?.archive_with_run ?? true,
       archiveAfterMs: archiveAfterMs(pb.workspace?.archive_after ?? defaults.workspace?.archive_after),
       title: pb.workspace?.title ?? defaults.workspace?.title ?? null,
+      ...(singleton ? {} : { base: pb.workspace?.base ?? defaults.workspace?.base }),
       metadata: { ...(defaults.workspace?.metadata ?? {}), ...(pb.workspace?.metadata ?? {}) },
     },
     isolation,
@@ -3345,6 +3361,12 @@ function wireStep(
     }
     else if (ref.startsWith("inputs.") && !(ref.slice("inputs.".length) in declared)) {
       err(`${where}: prompt uses "{{ ${ref} }}" but the step declares no such input`);
+    }
+  }
+  for (const [field, template] of Object.entries(step.route ?? {})) {
+    for (const ref of templateRefs(template)) {
+      const match = /^inputs\.([A-Za-z_][\w-]*)$/.exec(ref);
+      if (!match || !(match[1]! in declared)) err(`${where}: role.route.${field} uses "{{ ${ref} }}"; routes may only use declared step inputs`);
     }
   }
   for (const ref of templateRefs(step.timeout ?? "")) {

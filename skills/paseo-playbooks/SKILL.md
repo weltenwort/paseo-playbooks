@@ -65,15 +65,17 @@ runs and asks subagents to propose playbook changes in pull requests.
 
 Use the optional `project_manager/project_manager.yaml` and `project_manager/instructions.md` files to configure the manager
 and append repository instructions. Use `project_playbooks_manager:` in new YAML. Existing `project_manager:`
-blocks work with the same options. Projects without configuration use the built-in defaults.
+blocks work with the same options. Projects without configuration use the built-in defaults. With no configured provider, model or tier,
+the manager prefers the built-in Claude default when usable; otherwise it uses the default selectable model of an available provider, in foreground
+and background workspaces alike.
 
 A Project Playbooks Manager may also live in `profiles/<id>/project_manager/`. Only active profiles participate; the first
 alphabetically wins, ahead of the top-level folder, with warnings for ignored folders. Last comes the first
 external repository (config order) with a `project_manager/` folder: it is used only when the project has none. Use
 `project_playbooks_manager: { tier: worker, subagents: { tier: worker } }` to resolve targets from the containing
 repository/profile's `defaults/main.yaml`. Multi-entry tiers cannot have inline agent overrides.
-Profile `agent_rules` apply to the Project Playbooks Manager and its subagent briefs. The Project Playbooks Manager skips targets at
-the configured provider usage threshold and, on quota failure, moves through its tier followed by
+Profile `agent_rules` apply to the Project Playbooks Manager and its subagent briefs. The Project Playbooks Manager skips targets whose provider the daemon cannot use
+(disabled or unavailable), targets at the configured provider usage threshold and, on quota failure, moves through its tier followed by
 `providers.fallback`, preserving its saved ledger and archiving the old agent first. Exhaustion is
 remembered for `providers.exhausted_for` until plugin reload. Restarts and compaction replacements
 use the same selection. When every target is exhausted, the failed agent remains visible without
@@ -85,7 +87,7 @@ not automatically replace those subagents.
 project_playbooks_manager:
   model: claude-opus-5-5        # provider, model, mode, thinking: as an agent block
   watch: [gate.escalated, run.failed, run.manager_lost, step.waiting_manager_stuck, manager.question_pending, run.held, run.released]   # event types or globs, for this project's runs
-  subagents: { provider: claude, model: claude-sonnet-5-5, mode: acceptEdits, archive_workspace: true, archive_after: 10m }   # what it creates for jobs (default claude / claude-sonnet-5-5; mode defaults to its own); archive_* : the hidden workspace of a finished subagent is archived after the grace period (default true / 10m)
+  subagents: { provider: claude, model: claude-sonnet-5-5, mode: acceptEdits, archive_workspace: true, archive_after: 10m }   # what it creates for jobs (default claude / claude-sonnet-5-5 on Claude, otherwise the manager's target; mode defaults to its own); archive_* : the hidden workspace of a finished subagent is archived after the grace period (default true / 10m)
   session: { compact_above_tokens: 300000, hard_limit_tokens: 450000 }   # compact its conversation (same agent) past the first; replace it by a new agent only when compaction fails or it stays above the second (defaults 300000 and 1.5x; restart_above_tokens is the old name of the first)
   runs: { max_concurrent: 5, confirm_bulk: true }   # rules for the runs it starts; max_concurrent unset means unlimited, confirm_bulk defaults to false
 ```
@@ -134,6 +136,7 @@ role:                  # defaults for agent steps, in the shape of a step's `rol
   silence: 30m         # remind a step agent after this long without activity (default 30m; off to disable)
   archive_agents: true # archive step agents once the run no longer needs them (default true)
 workspace:             # what happens to the workspace a run created with newWorkspace
+  base: origin/main     # optional origin branch for ordinary new workspaces
   archive: on_end      # never (default) | on_end: archive it when the run completes or is canceled
   keep_failed: true    # keep it when the run failed or lost its manager (default true)
   archive_with_run: true   # archiving a run also archives the workspace it created, when safe: no uncommitted changes (default true)
@@ -151,6 +154,15 @@ isolation: none        # none (default) | worktree | { mode: worktree, submodule
 Agent settings (`provider`, `model`, `mode`, `thinking`) merge field by field. Precedence:
 step > role > playbook > `defaults/main.yaml` > the manager's own provider and model.
 Any mode is allowed; an unset mode uses the provider's default.
+
+To use a model chosen by an earlier step, wire its outputs as step inputs and use a
+`role.route` block. The plugin checks the resolved provider, model and optional thinking option
+when the step starts. An explicit `start_step` override takes precedence.
+
+```yaml
+inputs: [provider, model]
+role: { name: implementer, route: { provider: "{{ inputs.provider }}", model: "{{ inputs.model }}" } }
+```
 
 A tier is a block of `provider`, `model`, `mode` and `thinking` (all optional) defined once under `tiers:`.
 Any `agent` block (in `defaults/main.yaml`, its `manager`, a playbook, a role's `role.yaml`, a step's
@@ -380,7 +392,8 @@ several lines:
 | `role.name` | Required: the role (a directory of `roles/`). |
 | `role.prompt` | Template; may use only `{{ inputs.<name> }}`, `{{ run.id }}`, `{{ worktree }}` (the run's worktree, else the workspace), `{{ run.jobs }}` (a singleton batch's open jobs, as YAML), `{{ attempt }}` (retries), `{{ loop }}` (times a `goto` sent the run back through this step: 0 on the first pass). |
 | `role.silence` | After this long without agent activity (default `30m`, or `off`), the plugin asks the agent once to report or say what it is waiting for, and tells the manager. |
-| `role.archive_agents` | When the step completes, or its run or after-task ends, its agents are archived, and an attempt's agent is archived when the next attempt starts (default `true`). `false` keeps them, e.g. to debug. |
+| `role.archive_agents` | Archive agents as the step leaves them behind (default `true`). A step with re-entry enabled keeps its latest session until the run or after-task ends or a fresh agent replaces it. `false` keeps sessions for debugging. |
+| `role.reentry` | `{ reuse_agent: false }` starts a fresh agent on every attempt. By default, subsequent attempts reuse the step's own idle session within the run. The attempt receives current inputs, the step's latest saved outputs, and the new feedback when available. If reuse is unsafe or unavailable, a fresh agent receives the same context and the run records the fallback. Example `role: { name: implementer, reentry: { reuse_agent: false } }`. |
 | `role.completion.auto` | List of the step's outcomes the plugin applies itself when the agent reports them (`completion: { auto: [success, merged] }`), as `complete_step` would, then starts the agent and script steps that become ready. The manager is not woken (its inbox gets a line) and must not call `complete_step` for them. Any other outcome, every failure and every `ask` outcome (refused in the list) stays reported and wakes the manager. So does an outcome whose application would end the run, open a gate (a gate step, a loop limit) or make a gate, hand-off or fan-out step ready, and any step of a batch. |
 | `manage.auto_start` | On an agent step (or `manage:` in `defaults/main.yaml`): `false` keeps the step `ready` when it becomes ready, so the Playbook Manager starts it with `start_step` and a brief (and is woken to do so). Default `true`: the plugin starts every ready agent step by itself, with the rendered prompt and inputs and an empty brief. Use `false` for a step that needs the manager's judgment or a brief (for example one that depends on a human's answer in chat). Refused on a script, gate, hand-off or fan-out step. |
 | `manage.notify` | On any step except a gate (or in `defaults`): `true` wakes the manager when the step completes normally, with the outcome and what is ready next. Default `false`: a step that completes normally and whose next step starts by itself does not wake the manager (the run log and the panel show it). Failures, gates, reports needing a decision, stalls, a step waiting for a brief and the end of the run always wake it. |
@@ -609,6 +622,10 @@ workspace** with its own Playbook Manager, keeps at most `max_active` going, and
   no `newWorkspace` (or `false`): an isolated run starts in the caller's workspace (or `workspaceId`), a playbook without
   isolation always in a new one (`newWorkspace: false` is refused for it). `newWorkspace: true` forces a new workspace.
   A Project Playbooks Manager always gets a new workspace unless it passes `workspaceId` of an existing one.
+- Use `attachToCaller: true` to create a Playbook Manager as a direct subagent in your workspace. Use
+  `managerAgentId` to hand the run to yourself or an existing direct subagent in that workspace.
+  With either option, `notifyOnCompletion: true` subscribes you to the new run's terminal events before
+  kickoff. Remove the subscription with `unsubscribe_events` and the returned `subscriptionId`.
 - `start_playbook` is idempotent: same playbook + identical inputs (canonical JSON, defaults applied) as a still-active or still-starting run returns that run (`reused: true`) instead of a second one; `allow_duplicate: true` overrides; `request_id` (caller's key, 10 min) makes a retry return the first call's outcome. After a tool timeout the run was probably created: `list_runs` before retrying.
 - `start_playbook` takes `priority` (quota queue order) and a `quota` block: `quota: { exempt: true }` starts a run that is not subject
 - `reset_burn_rate { playbook?, step?, all? }` is a HARD reset of the learned burn rate: it deletes learned data, and the runs are not paced by cost until it is measured again (held runs are released at once). Give exactly one of `playbook` (all its learned rows and step durations), `playbook` + `step` (only that step's duration) or `all: true` (every playbook). Idempotent; emits `quota.burn_rate_reset` per playbook with who did it. Use it when a playbook or step changed so much that the history misleads the pacing, not as a routine.
@@ -1448,14 +1465,15 @@ mean duration of its last `runs` (default 10, at least 3) completed runs of the 
   open, or while a gate of the run is held by a human or a role). If you are that manager: complete_step it, or route it
   (nudge_step). After the second prompt without progress `subscribe_events` type `step.waiting_manager_stuck` fires; a
   manager question open for `after` fires `manager.question_pending` (once per episode each; both are in the Project Playbooks Manager's default `watch`).
+  A manager whose own timeline shows a failed call to a plugin tool ("not enabled", "not found") gets its session reloaded
+  once. A new missing-tool failure after the reload can trigger a handoff to a new manager from the run's `manager:` tier.
 - The warden (`warden: { enabled: false, interval: 15m, cooldown: 1h, checks: { stale_definition: { after: 12h, action: report }, manager_blocked: { action: report }, loops: { above: 5, action: report }, slow: { action: report }, gate_open: { after: 30m, action: report } } }`
   in `defaults/main.yaml` or a playbook; a playbook's own fields win): **off by default**, nothing runs without `enabled: true`. One periodic,
-  deterministic pass (no LLM, no prompt to a run's agent). `action`: `report` or `none` (off for that check); `stale_definition` also
+  deterministic pass. `action`: `report` or `none` (off for that check); `stale_definition` also
   `refresh_scripts` (isolated runs only, once per finding) and only fires once the run's pinned definition is `after` old (default `12h`; a workspace-checkout definition is reported at once). Findings are in `get_run`'s `warden` list (check, subject, detail, since, reportedAt)
   and in the panel; `warden.finding` (`subscribe_events`, scoped) is emitted for `stale_definition`, `manager_blocked` and `loops`; `slow` and
-  `gate_open` reuse `step.slow` and `gate.stale`. A finding is reported once, again after `cooldown` if still true. The Project Playbooks Manager gets one
-  "[playbooks] The warden found ..." message per pass with the new findings only. See `docs/adrs/2026-11-18-warden.md`.
-- PR checks (`warden.pr_checks`, `defaults/main.yaml` only, each check off unless its block is set; needs `warden.enabled` and a project with a Project Playbooks Manager): every `interval` one `gh pr list` read of the open PRs finds a PR with none of `no_reviewer.required` requested (`pr_no_reviewer`), `conflicting` (`pr_conflicting`), no `review_bot` receipt for its head after `review_stale.after` (`pr_review_stale`), a `required_checks.names` entry not run on its head (`pr_required_checks`), changes requested by the bot with no `fix_step` running (`pr_review_findings`), no owning run (`pr_unowned`: the run's branch is the PR's head, or the PR URL is in its state) or a draft idle for `draft_idle.after` (`pr_draft_idle`). Each finding carries the run id (if any), the PR, the cause and a proposed action (text: the warden takes none) and reaches the Project Playbooks Manager in the same summary, deduplicated the same way. See `docs/adrs/2026-11-20-warden-pr-checks.md`. Extensions (`docs/adrs/2026-11-20-warden-pr-checks-extended.md`): `repos: { names: [owner/repo], from_runs: true }` scans several repositories with `gh pr list --repo` (default: the project root's), ownership matched per repo; `required_checks: { from_ruleset: true, workflows: { check: workflow } }` adds the checks the base branch's ruleset requires (`gh api repos/<repo>/rules/branches/<base>`; an API error is logged and skipped) and names the workflow (`{workflow}`, `{repo}` in `dispatch`); `review_findings: { marker: { pattern, truthy } }` reads the bot's own marker (`pattern` has one capture, `truthy` matches the captured value when findings are open) instead of CHANGES_REQUESTED; `failed_run: { playbooks: [ids], within: 24h }` proposes a failed run (or failed step) of those playbooks with the run id, step and error (`run_failed`).
+  `gate_open` reuse `step.slow` and `gate.stale`. A finding is reported once, again after `cooldown` if still true. The run's Playbook Manager gets a wake-up with the new findings. See `docs/adrs/2026-11-18-warden.md`.
+- PR checks (`warden.pr_checks`, `defaults/main.yaml` only, each check off unless its block is set; needs `warden.enabled`): every `interval` the warden checks open PRs linked to runs by branch or PR URL. It reports a PR with none of `no_reviewer.required` requested (`pr_no_reviewer`), `conflicting` (`pr_conflicting`), no `review_bot` receipt for its head after `review_stale.after` (`pr_review_stale`), a `required_checks.names` entry not run on its head (`pr_required_checks`), changes requested by the bot with no `fix_step` running (`pr_review_findings`) or a draft idle for `draft_idle.after` (`pr_draft_idle`). Each finding carries the run id, the PR, the cause and a proposed action (text: the warden takes none) and reaches the owning run's Playbook Manager, deduplicated the same way. See `docs/adrs/2026-11-20-warden-pr-checks.md`. Extensions (`docs/adrs/2026-11-20-warden-pr-checks-extended.md`): `repos: { names: [owner/repo], from_runs: true }` scans several repositories with `gh pr list --repo` (default: the project root's), ownership matched per repo; `required_checks: { from_ruleset: true, workflows: { check: workflow } }` adds the checks the base branch's ruleset requires (`gh api repos/<repo>/rules/branches/<base>`; an API error is logged and skipped) and names the workflow (`{workflow}`, `{repo}` in `dispatch`); `review_findings: { marker: { pattern, truthy } }` reads the bot's own marker (`pattern` has one capture, `truthy` matches the captured value when findings are open) instead of CHANGES_REQUESTED; `failed_run: { playbooks: [ids], within: 24h }` proposes a failed run (or failed step) of those playbooks with the run id, step and error (`run_failed`).
 - `subscribe_events` with type `step.slow` (scoped, like the other step events): one message when a running step
   first goes past the threshold (measured every 30 s; not repeated, and not announced for steps already slow when the
   daemon restarts). A slow step is often stuck: read its agent with `read_agent_conversation` before nudging it.

@@ -315,41 +315,59 @@ describe("standalone launch recovery", () => {
     return setup({ "recover.yaml": body });
   }
 
-  it.each([true, false])("waits for the workspace before creating a dialog manager (ready: %s)", async (ready) => {
-    const { runtime, paseo } = await recoveryFixture();
-    const launch = { workspaceId: "ws1", playbook: input.playbook, inputs: input.inputs, force: false };
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => { release = resolve; });
-    const dispatch = vi.fn(async () => ({ id: "manager", send: async () => undefined }));
-    const setMetadata = vi.fn(async (_patch: Record<string, unknown>) => {});
-    const kill = vi.fn(async () => {});
-    const ref = paseo.workspaces.ref;
-    vi.spyOn(paseo.workspaces, "ref").mockImplementation((id) => {
-      const original = ref(id);
-      if (id !== "wt1") return original;
-      return {
-        ...original,
-        setMetadata,
-        terminals: { create: async ({ args }: { args: string[] }) => ({
+  it.each(["ready", "empty probe", "closed terminal", "unavailable", "deadline"] as const)(
+    "waits for the workspace before creating a dialog manager (%s)", async (outcome) => {
+      const { runtime, paseo } = await recoveryFixture();
+      const launch = { workspaceId: "ws1", playbook: input.playbook, inputs: input.inputs, force: false };
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => { release = resolve; });
+      const dispatch = vi.fn(async () => ({ id: "manager", send: async () => undefined }));
+      const setMetadata = vi.fn(async (_patch: Record<string, unknown>) => {});
+      const kill = vi.fn(async () => {});
+      const now = Date.now;
+      let elapsed = 0;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
+      const createProbe = vi.fn(async ({ args }: { args: string[] }) => {
+        const first = createProbe.mock.calls.length === 1;
+        return {
           capture: async () => {
             await wait;
-            if (!ready) throw new Error("workspace unavailable");
+            if (outcome === "unavailable") throw new Error("workspace unavailable");
+            if (first && outcome === "closed terminal") throw new Error("Terminal not found");
+            if (first && (outcome === "empty probe" || outcome === "deadline")) {
+              elapsed = outcome === "deadline" ? 600_001 : 60_001;
+              return { lines: [] };
+            }
             return { lines: [args.at(-1)] };
           },
           kill,
-        }) },
-      };
-    });
-    vi.spyOn(paseo.workspaces, "create").mockResolvedValue({ id: "wt1", agents: { create: dispatch } });
-    await expect(runtime.startFromDialog(launch)).resolves.toMatchObject({ status: "preparing", workspaceId: "wt1" });
-    expect(dispatch).not.toHaveBeenCalled();
-    await expect(runtime.startFromDialog(launch)).resolves.toMatchObject({ status: "duplicate" });
-    release();
-    const finalState = ready ? null : "preflight-failed";
-    await until(() => setMetadata.mock.calls.some(([patch]) => patch["playbooks.manager-startup"] === finalState));
-    expect(kill).toHaveBeenCalledOnce();
-    expect(dispatch).toHaveBeenCalledTimes(ready ? 1 : 0);
-  });
+        };
+      });
+      const ref = paseo.workspaces.ref;
+      vi.spyOn(paseo.workspaces, "ref").mockImplementation((id) =>
+        id === "wt1" ? { ...ref(id), setMetadata, terminals: { create: createProbe } } : ref(id),
+      );
+      const createWorkspace = vi.spyOn(paseo.workspaces, "create").mockResolvedValue({
+        id: "wt1", agents: { create: dispatch },
+      });
+      try {
+        await expect(runtime.startFromDialog(launch)).resolves.toMatchObject({ status: "preparing", workspaceId: "wt1" });
+        expect(dispatch).not.toHaveBeenCalled();
+        await expect(runtime.startFromDialog(launch)).resolves.toMatchObject({ status: "duplicate" });
+        release();
+        const ready = outcome !== "unavailable" && outcome !== "deadline";
+        const finalState = ready ? null : outcome === "deadline" ? "preflight-timeout" : "preflight-failed";
+        await vi.waitFor(() => expect(setMetadata).toHaveBeenCalledWith({ "playbooks.manager-startup": finalState }), { timeout: 3000 });
+        expect(createWorkspace).toHaveBeenCalledOnce();
+        expect(createProbe).toHaveBeenCalledTimes(outcome === "closed terminal" || outcome === "empty probe" ? 2 : 1);
+        expect(kill).toHaveBeenCalledTimes(createProbe.mock.calls.length);
+        expect(dispatch).toHaveBeenCalledTimes(ready ? 1 : 0);
+      } finally {
+        release();
+        clock.mockRestore();
+      }
+    },
+  );
 
   it.each(["explicit recovery", "late kickoff"])("keeps an ambiguous manager kickoff across reload for %s", async (pathToRun) => {
     const { dir, runtime, store, paseo, listedAgents, sent } = await recoveryFixture();

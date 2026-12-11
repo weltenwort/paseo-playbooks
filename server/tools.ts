@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SlowIndex, slowEntries, slowEntry } from "./slow";
 import { elapsedMs, type SlowInfo } from "../shared/slow";
 import { attemptWaitedMs, runWaitedMs } from "../shared/wait";
@@ -481,7 +482,7 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
     defineAgentTool({
       name: "start_playbook",
       description:
-        "Create a run of a playbook with its own Playbook Manager: you do not manage it, you follow it through your event subscription and list_runs. Where it starts depends on the playbook. A playbook with `isolation: { mode: worktree }` starts IN YOUR WORKSPACE (or in workspaceId) in the run's private worktree, so several runs share the workspace and show in its Playbook panel; pass newWorkspace: true to force a new workspace instead. Any other playbook ALWAYS starts in a NEW workspace (a new branch off the current one, or off workspaceId's), never joining yours or an existing one; newWorkspace: false is refused for it. A Project Playbooks Manager doing a normal launch omits workspaceId and newWorkspace. The plugin resolves the verified origin default branch and provisions the single run workspace. Creating a separate base workspace is unnecessary. Supply workspaceId only when intentionally using a specific existing checkout. Returns the run id and the workspace. IDEMPOTENT: starting a playbook with the same inputs as a run that is still active (or still being created) in the project does NOT create a second run: the existing run is returned with reused: true (override: allow_duplicate: true; ended runs are never reused). Creating a workspace can take a minute or more (cold pod, setup script), longer than your tool timeout: if this call times out or fails with a timeout, the run is probably created anyway. Call list_runs (look for the playbook and inputs) BEFORE retrying; retrying the same call is safe (it returns the existing run), and passing a request_id of your choice makes the retry return the very same outcome. The only other exception: a Playbook Manager the plugin created for a run, which creates that run in its own reserved workspace by calling this with no workspace arguments.",
+        "Create a run of a playbook with its own Playbook Manager: you do not manage it, you follow it through your event subscription and list_runs. Where it starts depends on the playbook. A playbook with `isolation: { mode: worktree }` starts IN YOUR WORKSPACE (or in workspaceId) in the run's private worktree, so several runs share the workspace and show in its Playbook panel; pass newWorkspace: true to force a new workspace instead. Any other playbook ALWAYS starts in a NEW workspace (a new branch off the configured workspace.base, otherwise off the current branch or workspaceId's), never joining yours or an existing one; newWorkspace: false is refused for it. A Project Playbooks Manager doing a normal launch omits workspaceId and newWorkspace. The plugin resolves the verified origin default branch and provisions the single run workspace. Creating a separate base workspace is unnecessary. Supply workspaceId only when intentionally using a specific existing checkout. New-workspace manager launches wait briefly for preflight and manager startup. If startup is pending, use get_run with the reserved run id to confirm the final outcome. Other launch modes may return the workspace immediately. IDEMPOTENT: starting a playbook with the same inputs as a run that is still active (or still being created) in the project does NOT create a second run: the existing run is returned with reused: true (override: allow_duplicate: true; ended runs are never reused). Pass a request_id to reconcile the same launch after a timeout or plugin reload. The only other exception: a Playbook Manager the plugin created for a run, which creates that run in its own reserved workspace by calling this with no workspace arguments.",
       input: z.object({
         playbook: z.string().describe("Playbook id (its file name without .yaml)"),
         inputs: z.record(z.string(), VarValueSchema).default({}).describe("Playbook inputs by name"),
@@ -497,6 +498,9 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
           .string()
           .optional()
           .describe("An existing workspace of this project to use as an explicit base (or to host an isolated run). A Project Playbooks Manager should omit this for a normal launch: the plugin verifies the project's origin default branch and creates one run workspace."),
+        managerAgentId: z.string().min(1).optional().describe("Use the caller or one of its direct subagents as manager in the caller's workspace. Pass the agent ID."),
+        attachToCaller: z.boolean().optional().describe("Create a Playbook Manager as a direct subagent of the caller in the caller's workspace."),
+        notifyOnCompletion: z.boolean().optional().describe("With an attached manager, subscribe the caller to this new run's completion, failure and cancellation before kickoff. The returned subscriptionId can be removed with unsubscribe_events."),
         workspaceName: z
           .string()
           .max(200)
@@ -531,20 +535,42 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
           .boolean()
           .optional()
           .describe("true: start another run even though a run of this playbook with identical inputs is still active (or still being created) in the project. Default: such a start is NOT repeated: the existing run is returned with reused: true. Inputs are identical when their canonical JSON is equal (defaults applied, object keys in any order). An ended run is never reused"),
+        waitForPreflightMs: z.number().int().min(0).max(10_000).default(5_000)
+          .describe("Wait this long for a new workspace launch to finish preflight and dispatch its manager. Zero returns the launch ID immediately. A preparing or starting status needs a follow-up get_run check."),
         request_id: z
           .string()
           .min(1)
           .max(200)
           .optional()
-          .describe("Idempotency key you choose (e.g. \"ship-annie-brain-223\"). Within 10 minutes, a call with the same request_id (same caller) returns the outcome of the first call, waiting for it if it is still going, and never starts a second run, even with allow_duplicate. Use it to retry safely after a timeout. The same id with other arguments is refused"),
+          .describe("Idempotency key you choose (e.g. \"ship-annie-brain-223\"). For a saved workspace launch, the same request_id (same caller) returns its current status even after a plugin reload. Other modes remember the outcome for 10 minutes. Use it to retry safely after a timeout. The same id with other arguments is refused"),
         autoStart: z
           .boolean()
           .default(true)
           .describe("Start the run's ready agent steps right away, as start_step would with no brief (default true). false: leave them ready; with workspaceId or a ProjectPlaybooksManager, the new manager then waits to be told to start them"),
       }),
-      execute: ({ playbook, inputs, name, newWorkspace: requested, workspaceId, autoStart, workspaceName, forJob, replaces, replaceReason, priority, quota, allow_duplicate: allowDuplicate, request_id: requestId }, { agent }) =>
+      execute: ({ playbook, inputs, name, newWorkspace: requested, workspaceId, autoStart, workspaceName, forJob, replaces, replaceReason, priority, quota, managerAgentId, attachToCaller, notifyOnCompletion, allow_duplicate: allowDuplicate, request_id: requestId, waitForPreflightMs }, { agent }) =>
         guard(async () => {
           const quotaExempt = quota?.exempt === true;
+          if (managerAgentId || attachToCaller) {
+            if (managerAgentId && attachToCaller) throw new UserError("Choose managerAgentId or attachToCaller.");
+            if (workspaceId || requested === true || workspaceName || forJob || replaces || name) {
+              throw new UserError("Attached managers start in the caller's workspace. Omit workspaceId, newWorkspace: true, workspaceName, forJob, replaces and name.");
+            }
+            const attached = { playbook, inputs, managerAgentId, autoStart, priority, quotaExempt, notifyOnCompletion, allowDuplicate: allowDuplicate === true };
+            const launch = async () => {
+              const result = await runtime.startAttachedPlaybook(agent, attached);
+              if (result.status === "duplicate") {
+                return ok(result.message, { runId: result.runId, status: result.runStatus, workspaceId: result.workspaceId, reused: true, reason: "same_inputs" });
+              }
+              return ok(`Run ${result.runId} is starting with attached manager ${result.managerAgentId}.`, { ...result, reused: false });
+            };
+            if (!requestId) return launch();
+            const once = await runtime.startOnce(agent.id, requestId, canonicalJson({ attachToCaller: attachToCaller === true, ...attached }), launch);
+            return once.reused
+              ? ok(once.result.text ?? "", { ...(once.result.structuredContent as Record<string, unknown> | undefined), reused: true, reason: "request_id" })
+              : once.result;
+          }
+          if (notifyOnCompletion) throw new UserError("notifyOnCompletion requires an attached manager.");
           const project_manager = await runtime.isProjectPlaybooksManager(agent.id);
           // New workspace by default. Exceptions: a Playbook Manager the plugin created for a reserved workspace creates its run there;
           // an isolated playbook (isolation.mode: worktree) starts in the caller's workspace (workspaceId), unless newWorkspace: true.
@@ -575,27 +601,63 @@ export function managerTools(runtime: Runtime): AgentToolDefinition[] {
             const attaches = Boolean(forJob || replaces);
             const dupOpts = { allowDuplicate: allowDuplicate === true, reuseDuplicate: !attaches };
             const managerText = (started: { managerAgentId: string }) => (started.managerAgentId ? `its own Playbook Manager (${started.managerAgentId})` : "no Playbook Manager (manager.mode: none): the plugin drives it");
+            const fingerprint = canonicalJson({ playbook, inputs, workspaceId: workspaceId ?? null, newWorkspace: requested ?? null, workspaceName: workspaceName ?? null, name: name ?? null, autoStart, priority, quotaExempt, forJob, replaces, replaceReason, allowDuplicate: allowDuplicate === true });
+            const requestKey = requestId ? {
+              key: createHash("sha256").update(canonicalJson([agent.id, requestId])).digest("hex"),
+              fingerprint: createHash("sha256").update(fingerprint).digest("hex"),
+            } : undefined;
+            const describeLaunch = async (initial: NonNullable<Awaited<ReturnType<Runtime["launchForRequest"]>>>, reused: boolean) => {
+              const result = await runtime.waitForLaunch(initial, waitForPreflightMs ?? 5_000);
+              const failed = result.status === "failed" || result.status === "recovery-required";
+              const message = failed
+                ? `Launch ${result.runId} is ${result.status}: ${result.error ?? "inspect the workspace for details"}`
+                : result.status === "manager-started"
+                  ? `Launch ${result.runId} passed workspace preflight and started its manager.`
+                  : `Launch ${result.runId} is ${result.status}. Startup is pending. Use get_run to check its outcome.`;
+              return { ...ok(message, { ...result, reused, ...(reused && { reason: "request_id" }) }), ...(failed && { isError: true }) };
+            };
+            if (requestKey) {
+              const existing = await runtime.launchForRequest(requestKey);
+              if (existing) return describeLaunch(existing, true);
+            }
             const launch = async (): Promise<AgentToolResult> => {
-              const started = inPlace
-                ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId: target!, newWorkspace: false, autoStart, priority, quotaExempt, ...dupOpts })
-                : workspaceId || project_manager
-                  ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId, newWorkspace: true, autoStart, workspaceName, priority, quotaExempt, ...dupOpts })
-                  : await runtime.startPlaybookElsewhere(agent, playbook, inputs, workspaceName, priority, quotaExempt, attaches || allowDuplicate === true);
-              if (started.status === "duplicate") {
-                return ok(
-                  `NOT started again: ${started.message} It is run ${started.runId} (status ${started.runStatus}${started.workspaceId ? `, workspace ${started.workspaceId}` : ""}): reused, no second run was created. Follow it with get_run / list_runs. Pass allow_duplicate: true only if you really want another run with the same inputs.`,
-                  { runId: started.runId, status: started.runStatus, workspaceId: started.workspaceId, reused: true, reason: "same_inputs" },
-                );
-              }
-              await afterStart(started);
-              const follow = "the plugin tells you how it goes through your event subscription (list_runs shows it)";
-              const text = inPlace
-                ? `Run ${started.runId} of "${playbook}" is starting in workspace ${started.workspaceId}, in its own private worktree (isolation: worktree), with ${managerText(started)}. It shows in that workspace's Playbook panel next to its other runs. You do not manage it: ${follow}.`
-                : `Run ${started.runId} of "${playbook}" is starting in a new workspace ${started.workspaceId} with ${managerText(started)}. You do not manage it: ${workspaceId || project_manager ? follow : "carry on with your own run"}.`;
-              return ok(text, { ...started, reused: false });
+              let acknowledge!: (result: Promise<AgentToolResult>) => void;
+              const accepted = new Promise<AgentToolResult>((resolve) => { acknowledge = resolve; });
+              let acknowledged = false;
+              const background = newWorkspace && !attaches ? {
+                requestKey,
+                acknowledge: (result: Parameters<typeof describeLaunch>[0]) => {
+                  acknowledged = true;
+                  acknowledge(describeLaunch(result, false));
+                },
+              } : undefined;
+              const finish = async (): Promise<AgentToolResult> => {
+                const started = inPlace
+                  ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId: target!, newWorkspace: false, autoStart, priority, quotaExempt, ...dupOpts })
+                  : workspaceId || project_manager
+                    ? await runtime.startPlaybookInWorkspace(agent, { playbook, inputs, workspaceId, newWorkspace: true, autoStart, workspaceName, priority, quotaExempt, ...dupOpts }, background)
+                    : await runtime.startPlaybookElsewhere(agent, playbook, inputs, workspaceName, priority, quotaExempt, attaches || allowDuplicate === true, background, autoStart);
+                if (started.status === "duplicate") {
+                  return ok(
+                    `NOT started again: ${started.message} It is run ${started.runId} (status ${started.runStatus}${started.workspaceId ? `, workspace ${started.workspaceId}` : ""}): reused, no second run was created. Follow it with get_run / list_runs. Pass allow_duplicate: true only if you really want another run with the same inputs.`,
+                    { runId: started.runId, status: started.runStatus, workspaceId: started.workspaceId, reused: true, reason: "same_inputs" },
+                  );
+                }
+                await afterStart(started);
+                const follow = "the plugin tells you how it goes through your event subscription (list_runs shows it)";
+                const text = inPlace
+                  ? `Run ${started.runId} of "${playbook}" is starting in workspace ${started.workspaceId}, in its own private worktree (isolation: worktree), with ${managerText(started)}. It shows in that workspace's Playbook panel next to its other runs. You do not manage it: ${follow}.`
+                  : `Run ${started.runId} of "${playbook}" is starting in a new workspace ${started.workspaceId} with ${managerText(started)}. You do not manage it: ${workspaceId || project_manager ? follow : "carry on with your own run"}.`;
+                return ok(text, { ...started, reused: false });
+              };
+              if (!background) return finish();
+              const finished = finish();
+              return Promise.race([accepted, finished.then(
+                (result) => acknowledged ? accepted : result,
+                (error: unknown) => acknowledged ? accepted : Promise.reject(error),
+              )]);
             };
             if (!requestId) return launch();
-            const fingerprint = canonicalJson({ playbook, inputs, workspaceId: workspaceId ?? null, newWorkspace: requested ?? null, workspaceName: workspaceName ?? null, name: name ?? null, autoStart, priority, quotaExempt, forJob, replaces, replaceReason });
             const once = await runtime.startOnce(agent.id, requestId, fingerprint, launch);
             if (!once.reused) return once.result;
             const data = (once.result.structuredContent ?? {}) as Record<string, unknown>;
@@ -920,6 +982,10 @@ export function runTools(runtime: Runtime): AgentToolDefinition[] {
       }),
       execute: ({ runId, view, steps }, { agent }) =>
         guard(async () => {
+          if (runId) {
+            const launch = await runtime.pendingLaunch(runId);
+            if (launch) return ok(JSON.stringify(launch, null, 2), launch);
+          }
           const run = runtime.readableRun(agent.id, runId);
           if (run.managerAgentId === agent.id) await runtime.clearInbox(run.id);
           const slow = new SlowIndex(runtime.allRuns()).of(run);
@@ -1357,6 +1423,7 @@ export function stepTool(runtime: Runtime): AgentToolDefinition {
     description: "Report this playbook step's result. Call exactly once, as your last action. Refused (with the reason) if outputs are missing or mistyped.",
     input: z.object({
       outcome: z.string().describe("One of the outcomes listed in your instructions"),
+      attemptToken: z.string().optional().describe("Copy the token from your current attempt instructions when provided"),
       // Optional in the schema so a call that lost it gets a specific error rather than a generic one.
       summary: z.string().optional().describe("What you did and found (required)"),
       outputs: z.record(z.string(), VarValueSchema).default({}).describe("Declared outputs by name"),
@@ -1365,7 +1432,7 @@ export function stepTool(runtime: Runtime): AgentToolDefinition {
       guard(async () => {
         const repaired = repairReport(input, runtime.outcomesOf(agent.id));
         if (!repaired.report) throw new UserError(repaired.error!);
-        const stepId = await runtime.report(agent.id, repaired.report, repaired.note);
+        const stepId = await runtime.report(agent.id, repaired.report, repaired.note, input.attemptToken);
         return ok(`Report for "${stepId}" recorded${repaired.note ? ` (${repaired.note})` : ""}. Stop here: end your turn.`);
       }),
   });

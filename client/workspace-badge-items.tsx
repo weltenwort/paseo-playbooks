@@ -92,6 +92,7 @@ function RunBadgeItem(props: PluginWorkspaceRowBadgeItemProps & { store: BadgeSt
   });
   const startupLabel = startup === "preparing" ? t("form.managerPreparing")
     : startup === "starting" ? t("form.managerStarting")
+    : startup === "preflight-timeout" ? t("form.managerPreflightTimeout")
     : startup === "preflight-failed" ? t("form.managerPreflightFailed")
     : startup === "manager-failed" ? t("form.managerLaunchFailed") : null;
   const dot = useLeadingDot(props.store, props.workspaceId, "playbook-run", badges !== null || startupLabel !== null) && hostItem;

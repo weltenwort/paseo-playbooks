@@ -77,6 +77,8 @@ export const ManagerWatchSchema = z.object({
   steps: z.record(z.string(), z.object({ reportedAt: z.string(), count: z.number().int().min(0), lastAt: z.string().nullable(), stuckEmitted: z.boolean() })).default({}),
   /** While the manager has a question or permission request open: since when, and whether `manager.question_pending` was emitted. */
   question: z.object({ since: z.string(), emitted: z.boolean() }).nullable().default(null),
+  /** When the manager's successful session reload completed. Only newer tool failures can trigger a handoff. */
+  sessionReloadAt: z.string().nullable().default(null),
 });
 export type ManagerWatch = z.infer<typeof ManagerWatchSchema>;
 
@@ -327,6 +329,15 @@ export const DependencyWaitSchema = z.object({
 });
 export type DependencyWait = z.infer<typeof DependencyWaitSchema>;
 
+export const StepRouteSchema = z.object({
+  /** Provider ID or a template over declared step inputs. */
+  provider: z.string().min(1),
+  /** Model ID or a template over declared step inputs. */
+  model: z.string().min(1),
+  /** Thinking option ID or a template over declared step inputs. */
+  thinking: z.string().min(1).optional(),
+}).strict();
+
 export const StepSchema = z.object({
   paceOnHold: z.enum(["wait", "fallback"]).optional(),
   id: z.string(),
@@ -338,6 +349,7 @@ export const StepSchema = z.object({
   description: z.string().optional(),
   kind: z.enum(["agent", "gate", "script", "handoff", "branch", "fanout"]),
   role: z.string().optional(),
+  route: StepRouteSchema.optional(),
   gate: z.string().optional(),
   /** Script steps: the executable, relative to the workspace (`<playbooks folder>/scripts/<name>`). */
   script: z.string().optional(),
@@ -418,6 +430,7 @@ export const StepSchema = z.object({
   silenceMs: z.number().int().min(0).optional(),
   /** Agent steps: archive the step's agents once it completes, and each attempt's once the next starts. Unset = true. */
   archiveAgents: z.boolean().optional(),
+  reuseAgentOnReentry: z.boolean().optional(),
   /** Agent steps: `false` (`manage.auto_start: false`) keeps the step `ready` until the manager starts it with a brief. Unset = the plugin starts it. */
   autoStart: z.boolean().optional(),
   /** `true` (`manage.notify`): the step's normal completion wakes the manager. Unset = only failures, gates and judgment calls do. */
@@ -614,7 +627,7 @@ export const PlaybookSchema = z.object({
   permissions: z.object({ onRequest: PermissionPolicySchema }).default({ onRequest: "authorize" }),
   /** Whether the plugin archives the workspace it created for a run once the run ends; `title` is the template of its title (`workspace.title`), null for the default. */
   workspace: z
-    .object({ archive: z.enum(["never", "on_end"]), keepFailed: z.boolean(), archiveWithRun: z.boolean().default(false), archiveAfterMs: z.number().nullable().default(null), title: z.string().nullable().default(null), metadata: z.record(z.string(), z.json()).default({}) })
+    .object({ archive: z.enum(["never", "on_end"]), keepFailed: z.boolean(), archiveWithRun: z.boolean().default(false), archiveAfterMs: z.number().nullable().default(null), title: z.string().nullable().default(null), base: z.string().optional(), metadata: z.record(z.string(), z.json()).default({}) })
     .default({ archive: "never", keepFailed: true, archiveWithRun: false, archiveAfterMs: null, title: null, metadata: {} }),
   /** `auto_archive`: the plugin archives a finished run (and its idle manager) `afterMs` after it ended. Off unless `enabled`. Unset on runs from before it (= off). */
   autoArchive: z
@@ -791,7 +804,7 @@ export const AttemptAgentSchema = z.object({
   agentId: z.string(),
   target: z.string(),
   at: z.string(),
-  why: z.enum(["chain", "model", "failover", "resumed", "pace_fallback"]),
+  why: z.enum(["chain", "model", "failover", "resumed", "pace_fallback", "reentry"]),
 });
 
 export const AttemptSchema = z.object({
@@ -802,6 +815,12 @@ export const AttemptSchema = z.object({
   brief: z.string(),
   inputs: z.record(z.string(), z.object({ value: z.string(), source: z.string() })),
   report: ReportSchema.nullable(),
+  /** Accepted outputs, including overrides supplied by the manager or a gate. */
+  savedOutputs: z.record(z.string(), VarValueSchema).optional(),
+  /** Reports from a reused session must identify the attempt that requested them. */
+  reportToken: z.string().optional(),
+  /** Workspace and launch configuration of the session eligible for re-entry. */
+  reentryContext: z.string().optional(),
   /** Last assistant text when the agent ended without reporting. */
   lastMessage: z.string().nullable(),
   outcome: z.string().nullable(),
@@ -1326,7 +1345,7 @@ export const RunSchema = z.object({
   /** Review findings an agent dismissed with a written reason (`dismiss_finding`, ADR 2026-11-23-dismiss-finding), per PR and finding signature. */
   dismissedFindings: z.array(DismissedFindingSchema).default([]),
   /** The manager watchdog's memory (nudges sent per reported step, the manager's open question). */
-  managerWatch: ManagerWatchSchema.default({ steps: {}, question: null }),
+  managerWatch: ManagerWatchSchema.default({ steps: {}, question: null, sessionReloadAt: null }),
   /** The warden's findings for this run (empty unless `warden.enabled`). */
   warden: WardenStateSchema.default({ findings: {} }),
   steps: z.record(z.string(), RunStepSchema),

@@ -257,13 +257,13 @@ function fakePaseo(roots: Record<string, string>) {
   });
   const paseo = {
     projects: { list: async () => ({ projects: Object.entries(roots).map(([projectId, projectRootPath]) => ({ projectId, projectRootPath, projectDisplayName: projectId.toUpperCase() })) }) },
-    providers: { listUsage: async () => usageData, listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }), listModels: async () => ({ models: [{ id: "test-model" }] }) },
+    providers: { listUsage: async () => usageData, listAvailable: async () => ({ providers: [{ provider: "codex", available: true }] }), listModels: async (provider: string): Promise<{ models: Array<{ id: string; aliases?: string[]; isSelectable?: boolean }> }> => ({ models: [{ id: "test-model" }, { id: ({ claude: "first", codex: "second", backup: "third" } as Record<string, string>)[provider] ?? "other" }] }) },
     agents: { ref, list: async () => ({ pageInfo: { nextCursor: null }, entries: Object.keys(labels).map((id) => ({ agent: { id, labels: labels[id], archivedAt: archivedAt[id], createdAt: `2026-01-01T00:00:${String(id.replace(/\D/g, "") || 0).padStart(2, "0")}Z` } })) }) },
     workspaces: {
       ref: (id: string) => workspace(id),
       create: async (options: Record<string, any>) => {
         created.workspaces.push(options);
-        return workspace(`side-${Object.entries(roots).find(([, root]) => root === options.source.path)![0]}`);
+        return workspace(`side-${Object.entries(roots).find(([, root]) => root === (options.source.path ?? options.source.cwd))![0]}`);
       },
     },
   };
@@ -325,6 +325,7 @@ describe("a project's ProjectPlaybooksManager", () => {
       target = {
         ...base,
         id: targetId,
+        ...{ setMetadata: async () => undefined },
         refresh: async () => ({ ...await base.refresh(), id: targetId, projectId: "shop", projectRootPath: root, workspaceDirectory: checkout, projectDisplayName: "SHOP", metadata: options.metadata, workspaceKind: "worktree" }),
         agents: {
           create: async (config) => {
@@ -355,7 +356,7 @@ describe("a project's ProjectPlaybooksManager", () => {
     Object.assign(paseo.workspaces, {
       list: async () => ({ entries: (await Promise.all([ref(manager.workspaceId).refresh(), (terminal.hideWorkspace ? undefined : target?.refresh())])).filter(Boolean), pageInfo: { nextCursor: null } }),
     });
-    const call = (request_id?: string, service = runtime) => projectManagerStartTools(service).find(({ name }) => name === "start_playbook")!.execute({ playbook: "verified", inputs: { issue: "T-1" }, autoStart: true, request_id }, {
+    const call = (request_id?: string, service = runtime) => projectManagerStartTools(service).find(({ name }) => name === "start_playbook")!.execute({ playbook: "verified", inputs: { issue: "T-1" }, autoStart: true, waitForPreflightMs: 0, request_id }, {
       agent: { id: manager.agentId, workspaceId: manager.workspaceId, cwd: root },
     } as never);
     const recover = (service: Runtime, runId: string) => runTools(service).find(({ name }) => name === "recover_launch")!.execute({
@@ -364,8 +365,12 @@ describe("a project's ProjectPlaybooksManager", () => {
     return { ...fixture, call, recover, terminal, remote, sha, git, targetId };
   }
 
+  function reservedRunId(created: Awaited<ReturnType<typeof verifiedLaunchFixture>>["created"]) {
+    return (created.workspaces[1]?.metadata as Record<string, { runId: string }> | undefined)?.["playbooks.launch"]?.runId ?? "";
+  }
+
   it("starts from the fetched origin commit and creates only one workspace and manager during a cold launch", async () => {
-    const { call, created, terminal, store, sha, sent, git } = await verifiedLaunchFixture();
+    const { call, created, terminal, store, sha, sent, git, runtime } = await verifiedLaunchFixture();
     let release!: () => void;
     terminal.hold = new Promise((resolve) => { release = resolve; });
     const pending = call("launch-1");
@@ -380,18 +385,21 @@ describe("a project's ProjectPlaybooksManager", () => {
       release();
     }
     const result = await pending;
-    expect(result).toMatchObject({ structuredContent: { workspaceId: "verified-workspace", managerAgentId: "agent-2", reused: false } });
+    expect(result).toMatchObject({ structuredContent: { status: "preparing", workspaceId: null, reused: false } });
+    await vi.waitFor(() => expect(store.list()).toHaveLength(1));
+    await vi.waitFor(() => expect(sent.filter(({ agentId }) => agentId === "agent-2")).toHaveLength(1));
     expect(store.list()).toMatchObject([{ workspaceId: "verified-workspace", managerAgentId: "agent-2" }]);
     expect(terminal.cleanup).toBe(1);
     expect(sent.filter(({ agentId, text }) => agentId === "agent-2" && text.includes("verified origin checkout"))).toHaveLength(1);
-    await expect(call("launch-1")).resolves.toMatchObject({ structuredContent: { managerAgentId: "agent-2", reused: true } });
+    await vi.waitFor(async () => expect(await call("launch-1", runtime)).toMatchObject({ structuredContent: { workspaceId: "verified-workspace", reused: true } }));
     expect(created.agents).toHaveLength(2);
   });
 
   it("retains and retries the same workspace after a readiness failure, then takes the warm path", async () => {
-    const { call, created, terminal, store } = await verifiedLaunchFixture();
+    const { call, created, terminal, store, runtime } = await verifiedLaunchFixture();
     terminal.mismatch = true;
-    await expect(call()).resolves.toMatchObject({ isError: true, text: expect.stringMatching(/kept workspace verified-workspace.*differs from the verified origin commit/) });
+    await call();
+    await vi.waitFor(async () => expect(await runtime.pendingLaunch(reservedRunId(created))).toMatchObject({ status: "failed", error: expect.stringMatching(/kept workspace verified-workspace.*differs from the verified origin commit/) }));
     expect(created.workspaces).toHaveLength(2);
     expect(created.agents).toHaveLength(1);
     expect(store.list()).toHaveLength(0);
@@ -403,16 +411,17 @@ describe("a project's ProjectPlaybooksManager", () => {
   });
 
   it("recovers the exact retained workspace after a cold timeout and plugin reload", async () => {
-    const { call, recover, created, terminal, store, paseo } = await verifiedLaunchFixture();
+    const { call, recover, created, terminal, store, paseo, runtime } = await verifiedLaunchFixture();
     terminal.failProvision = true;
-    await expect(call("cold-launch")).resolves.toMatchObject({ isError: true, text: expect.stringContaining("sandbox provisioning timed out") });
+    await call("cold-launch");
+    await vi.waitFor(async () => expect(await runtime.pendingLaunch(reservedRunId(created))).toMatchObject({ status: "failed", error: expect.stringContaining("sandbox provisioning timed out") }));
     expect(created.workspaces).toHaveLength(2);
     expect(created.agents).toHaveLength(1);
     const launch = (created.workspaces[1]!.metadata as Record<string, { runId: string }>)["playbooks.launch"]!;
     const reloaded = new Runtime(store);
     runtimes.push(reloaded);
     await reloaded.attach(paseo as never);
-    await expect(call("cold-launch", reloaded)).resolves.toMatchObject({ isError: true, text: expect.stringContaining(launch.runId) });
+    await expect(call("cold-launch", reloaded)).resolves.toMatchObject({ structuredContent: { status: "failed", runId: launch.runId, reused: true } });
     await expect(recover(reloaded, launch.runId)).resolves.toMatchObject({ isError: true, text: expect.stringContaining("sandbox provisioning timed out") });
     expect(created.agents).toHaveLength(1);
     terminal.failProvision = false;
@@ -423,20 +432,33 @@ describe("a project's ProjectPlaybooksManager", () => {
     expect(store.get(launch.runId)).toMatchObject({ workspaceId: "verified-workspace", managerAgentId: "agent-2" });
   });
 
-  it("replays the exact workspace create request after a lost response and reload while origin is offline", async () => {
-    const { call, created, terminal, store, paseo, git } = await verifiedLaunchFixture();
-    terminal.loseWorkspaceResponse = terminal.hideWorkspace = true;
-    await expect(call("lost")).resolves.toMatchObject({ isError: true, text: expect.stringContaining("workspace creation response lost") });
-    expect(created.workspaces[1]?.idempotencyKey).toMatch(/^playbooks:workspace:run_/);
-    await write(path.dirname(store.dir), `launch-intents/${"0".repeat(64)}.json`, "{");
+  it("resumes a saved preflight after reload without another workspace or origin fetch", async () => {
+    const { call, created, terminal, store, paseo, git, runtime } = await verifiedLaunchFixture();
+    let release!: () => void;
+    terminal.hold = new Promise((resolve) => { release = resolve; });
+    await expect(call("reload")).resolves.toMatchObject({ structuredContent: { status: "preparing" } });
+    await vi.waitFor(() => expect(terminal.calls).toBe(1));
+    const runId = reservedRunId(created);
+    await runtime.dispose();
+    runtimes.splice(runtimes.indexOf(runtime), 1);
     git("remote", "set-url", "origin", "/nonexistent-playbooks-test-origin");
     const reloaded = new Runtime(store);
     runtimes.push(reloaded);
     await reloaded.attach(paseo as never);
-    await expect(call("lost", reloaded)).resolves.toMatchObject({ structuredContent: { workspaceId: "verified-workspace", managerAgentId: "agent-2" } });
+    await expect(call("reload", reloaded)).resolves.toMatchObject({ structuredContent: { runId, workspaceId: "verified-workspace", reused: true } });
+    release();
+    await vi.waitFor(() => expect(store.get(runId)).toMatchObject({ workspaceId: "verified-workspace", managerAgentId: "agent-2" }));
     expect(created.workspaces).toHaveLength(2);
     expect(created.agents).toHaveLength(2);
-    expect(store.list()).toHaveLength(1);
+  });
+
+  it("retries a lost workspace-create reply with the same idempotency key", async () => {
+    const { call, created, terminal, store } = await verifiedLaunchFixture();
+    terminal.loseWorkspaceResponse = terminal.hideWorkspace = true;
+    await expect(call("lost")).resolves.toMatchObject({ structuredContent: { status: "preparing" } });
+    await vi.waitFor(() => expect(store.get(reservedRunId(created))).toMatchObject({ workspaceId: "verified-workspace" }));
+    expect(created.workspaces).toHaveLength(2);
+    expect(created.agents).toHaveLength(2);
   });
 
   it("pins a private run worktree even when origin advances during provisioning", async () => {
@@ -451,8 +473,8 @@ describe("a project's ProjectPlaybooksManager", () => {
     } finally {
       release();
     }
-    await expect(pending).resolves.toMatchObject({ structuredContent: { workspaceId: "verified-workspace" } });
-    expect(store.list()[0]).toMatchObject({ worktree: { baseSha: sha }, definition: { source: "origin", ref: "origin/main", sha } });
+    await expect(pending).resolves.toMatchObject({ structuredContent: { status: "preparing" } });
+    await vi.waitFor(() => expect(store.list()[0]).toMatchObject({ worktree: { baseSha: sha }, definition: { source: "origin", ref: "origin/main", sha } }));
   });
 
   it("lists and starts an external repository's playbook next to the verified origin commit's", async () => {
@@ -495,14 +517,15 @@ describe("a project's ProjectPlaybooksManager", () => {
   });
 
   it("keeps the original workspace across reload and refuses a second manager after an uncertain creation", async () => {
-    const { call, recover, created, terminal, store, paseo, targetId } = await verifiedLaunchFixture();
+    const { call, recover, created, terminal, store, paseo, targetId, runtime } = await verifiedLaunchFixture();
     terminal.failManager = true;
-    await expect(call()).resolves.toMatchObject({ isError: true, text: expect.stringMatching(/kept workspace verified-workspace.*manager response lost/) });
+    await call();
+    await vi.waitFor(async () => expect(await runtime.pendingLaunch(reservedRunId(created))).toMatchObject({ status: "recovery-required", error: expect.stringContaining("manager response lost") }));
     await expect(call()).resolves.toMatchObject({ structuredContent: { workspaceId: "verified-workspace", reused: true } });
     const reloaded = new Runtime(store);
     runtimes.push(reloaded);
     await reloaded.attach(paseo as never);
-    await expect(call(undefined, reloaded)).resolves.toMatchObject({ isError: true, text: expect.stringMatching(/already reserved workspace verified-workspace/) });
+    await expect(call(undefined, reloaded)).resolves.toMatchObject({ structuredContent: { workspaceId: targetId, runId: reservedRunId(created), reused: true } });
     expect(created.workspaces).toHaveLength(2);
     expect(created.agents).toHaveLength(2);
     expect(terminal.calls).toBe(1);
@@ -522,7 +545,8 @@ describe("a project's ProjectPlaybooksManager", () => {
   it("retries a saved kickoff on the watchdog even with nudges disabled", async () => {
     const { call, created, store, failSend, runtime, sent } = await verifiedLaunchFixture("manager: { nudge: { enabled: false } }\n");
     failSend.on = true;
-    await expect(call()).resolves.toMatchObject({ structuredContent: { managerAgentId: "agent-2", reused: false } });
+    await expect(call()).resolves.toMatchObject({ structuredContent: { status: "preparing", reused: false } });
+    await vi.waitFor(() => expect(store.list()).toHaveLength(1));
     const [run] = store.list();
     expect(run?.managerRecoveryPrompt).toContain("verified origin checkout");
     failSend.on = false;
@@ -532,8 +556,33 @@ describe("a project's ProjectPlaybooksManager", () => {
     expect(created.agents).toHaveLength(2);
   });
 
+  it("does not treat a disabled default provider as available", async () => {
+    const { runtime, created, paseo } = await setup({ shop: false });
+    paseo.providers.listAvailable = async () => ({ providers: [{ provider: "claude", available: true }, { provider: "codex", available: true }] });
+    paseo.providers.listModels = async (provider: string) => {
+      if (provider === "claude") throw new Error("Provider 'claude' is disabled");
+      return { models: [{ id: "test-model" }] };
+    };
+    await runtime.openProjectManager("shop");
+    expect(created.agents[0]!.options.config.provider).toBe("codex/test-model");
+  });
+
+  it("uses the same fallback for a hidden background manager", async () => {
+    const { runtime, created, paseo, roots } = await setup({ shop: true });
+    await write(roots.shop!, `${PLAYBOOKS}/project_manager/project_manager.yaml`, "project_playbooks_manager: { mode: plan }\n");
+    paseo.providers.listAvailable = async () => ({ providers: [{ provider: "claude", available: true }, { provider: "devin", available: true }] });
+    paseo.providers.listModels = async (provider: string) => {
+      if (provider === "claude") throw new Error("Provider 'claude' is disabled");
+      return { models: [{ id: "adaptive" }] };
+    };
+    await runtime.openProjectPlaybooksManager("ws-shop");
+    expect(created.agents[0]!.options.config.provider).toBe("devin/adaptive");
+    expect(created.agents[0]!.options.config.modeId).toBe("plan");
+  });
+
   it("is created in a hidden background workspace on the project root, with no code tools, subscribed to its project's events", async () => {
     const { runtime, created, roots } = await setup({ shop: true });
+    await write(roots.shop!, `${PLAYBOOKS}/project_manager/project_manager.yaml`, "project_manager: { provider: claude, model: claude-opus-5-5 }\n");
     const opened = await runtime.openProjectPlaybooksManager("ws-shop");
     expect(opened).toEqual({ projectId: "shop", workspaceId: "side-shop", agentId: "agent-1", created: true });
     expect(created.workspaces[0]).toMatchObject({ background: true, source: { kind: "directory", path: roots.shop } });
@@ -560,11 +609,39 @@ describe("a project's ProjectPlaybooksManager", () => {
     expect(created.agents[0]!.options.background).toBe(false);
     expect(created.agents[0]!.options.config.provider).toBe("codex/test-model");
     expect(created.agents[0]!.options.prompt).toContain('You are the Project Playbooks Manager of the project "SHOP"');
+    expect(created.agents[0]!.options.prompt).toContain("provider codex, model test-model");
     expect(await runtime.openProjectManager("shop")).toMatchObject({ agentId: "agent-1", created: false });
     state["agent-1"] = { status: "running", used: 0 };
     expect(await runtime.projectManagerStatuses()).toEqual([{ projectId: "shop", status: "running" }]);
     archive("agent-1");
     expect(await runtime.projectManagerStatuses()).toEqual([]);
+  });
+
+  it.each(["local", "worktree"] as const)("applies the selected %s execution when creating a manager", async (isolation) => {
+    const { runtime, created, roots } = await setup({ shop: false });
+    const cwd = roots.shop!;
+    if (isolation === "worktree") {
+      execFileSync("git", ["init", "-qb", "main"], { cwd });
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base", "--allow-empty"], { cwd });
+    }
+    const home = await tempDir("playbooks-execution-");
+    await write(home, "plugin-data/workspace-executions/test.json", JSON.stringify({
+      version: 1, pid: process.pid, expiresAt: Date.now() + 60_000,
+      choices: [{ id: "choice", label: "Execution", isolation, metadata: { execution: isolation } }],
+    }));
+    vi.stubEnv("PASEO_HOME", home);
+    try {
+      await expect(runtime.openProjectManager("shop", "expired")).rejects.toThrow("no longer available");
+      expect(created.workspaces).toHaveLength(0);
+      const opened = await runtime.openProjectManager("shop", JSON.stringify(["test.json", "choice"]));
+      expect(created.workspaces).toMatchObject([{
+        source: isolation === "worktree" ? { kind: "worktree", cwd, action: "branch-off", refName: "main" } : { kind: "directory", path: cwd },
+        metadata: { execution: isolation },
+      }]);
+      await expect(runtime.openProjectManager("shop", "expired")).resolves.toMatchObject({ agentId: opened.agentId, created: false });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("opens an existing conversation from the former background workspace", async () => {
@@ -657,7 +734,7 @@ describe("the ProjectPlaybooksManager column's list", () => {
 describe("a ProjectPlaybooksManager's session", () => {
   it("carries the project label, the configured subagent model and the relay and analytics tools", async () => {
     const { runtime, created, roots } = await setup({ shop: true });
-    await write(roots.shop!, `${PLAYBOOKS}/project_manager/project_manager.yaml`, "project_manager: { subagents: { provider: codex, model: some-model } }\n");
+    await write(roots.shop!, `${PLAYBOOKS}/project_manager/project_manager.yaml`, "project_manager: { provider: claude, model: claude-opus-5-5, subagents: { provider: codex, model: some-model } }\n");
     await runtime.openProjectPlaybooksManager("ws-shop");
     const { options } = created.agents[0]!;
     expect(options.labels).toMatchObject({ [PROJECT_PLAYBOOKS_MANAGER_LABEL]: "true", "playbooks/project": "shop" });
@@ -692,10 +769,11 @@ describe("a ProjectPlaybooksManager's session", () => {
     }
   });
 
-  it("defaults the subagents to claude / claude-sonnet-5-5 and reads the restart threshold", async () => {
+  it("defaults the subagents to the manager's target outside the built-in provider and reads the restart threshold", async () => {
     const { runtime, created, roots } = await setup({ shop: true });
     await runtime.openProjectPlaybooksManager("ws-shop");
-    expect(created.agents[0]!.options.prompt).toContain("provider claude, model claude-sonnet-5-5");
+    expect(created.agents[0]!.options.config.provider).toBe("codex/test-model");
+    expect(created.agents[0]!.options.prompt).toContain("provider codex, model test-model");
     await write(roots.shop!, `${PLAYBOOKS}/project_manager/project_manager.yaml`, "project_manager: { session: { restart_above_tokens: 5000 } }\n");
     expect((await loadProjectPlaybooksManager(roots.shop!)).config?.restartAboveTokens).toBe(5000);
   });
@@ -741,6 +819,40 @@ providers: { usage: { check: false }, exhausted_for: 2h }
       await made.runtime.projectManagerHandoff("agent-1", "Continue task 42.", false);
       return made;
     };
+
+    it.each(["disabled", "missing model", "unselectable model"])("skips an unavailable target before startup (%s)", async (reason) => {
+      const made = await setup({ shop: true });
+      await write(made.roots.shop!, `${PLAYBOOKS}/defaults/main.yaml`, `tiers:
+  worker:
+    - { provider: claude, model: first, mode: bypassPermissions }
+    - { provider: codex, model: second, mode: full-access }
+providers: { usage: { check: false } }
+`);
+      await write(made.roots.shop!, `${PLAYBOOKS}/project_manager/project_manager.yaml`, "project_manager: { tier: worker, subagents: { tier: worker } }");
+      made.paseo.providers.listModels = async (provider: string) => {
+        if (provider === "codex") return { models: [{ id: "current", aliases: ["second"] }] };
+        if (reason === "disabled") throw new Error("Provider 'claude' is disabled");
+        return { models: reason === "missing model" ? [{ id: "other" }] : [{ id: "first", isSelectable: false }] };
+      };
+      await made.runtime.openProjectPlaybooksManager("ws-shop");
+      expect(made.created.agents[0]!.options.config.provider).toBe("codex/second");
+      expect(made.created.agents[0]!.options.prompt).toContain("provider codex, model second");
+    });
+
+    it.each(["manager", "subagent"])("reports an unusable %s chain before creating an agent", async (kind) => {
+      const { runtime, paseo, roots, created } = await setup({ shop: true });
+      await write(roots.shop!, `${PLAYBOOKS}/defaults/main.yaml`, `tiers:
+  worker:
+    - { provider: claude, model: missing }
+    - { provider: codex, model: disabled }
+`);
+      const target = kind === "manager" ? "tier: worker" : "subagents: { tier: worker }";
+      await write(roots.shop!, `${PLAYBOOKS}/project_manager/project_manager.yaml`, `project_manager: { ${target} }`);
+      paseo.providers.listModels = async () => ({ models: [{ id: "test-model" }, { id: "disabled", isSelectable: false }] });
+
+      await expect(runtime.openProjectPlaybooksManager("ws-shop")).rejects.toThrow(/No usable Project Playbooks Manager.*target/);
+      expect(created.agents).toHaveLength(0);
+    });
 
     it("moves through the ordered chain on quota failures, preserves the ledger, and keeps the target on restart", async () => {
       const { runtime, created, timeline, live } = await configure();

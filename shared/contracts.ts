@@ -140,6 +140,8 @@ export const startRun = defineRpc({
     sameWorkspace: z.boolean().default(false),
     /** Title of the new workspace (only when one is created, not with agentId or sameWorkspace); empty: the default title. */
     workspaceName: z.string().max(200).optional(),
+    /** A host catalog choice for this run’s new workspace. Unset uses the playbook’s configuration. */
+    executionId: z.string().min(1).optional(),
     /** This run's queue priority, overriding the playbook's `quota_limit.priority` (same range and meaning as start_playbook's `priority`); unset: the playbook's. */
     priority: z.number().int().min(-1000).max(1000).optional(),
   }),
@@ -314,7 +316,18 @@ export const recoverManagerRpc = defineRpc({
 export const overviewStateRpc = defineRpc({
   name: "overview.state",
   input: z.object({}),
-  output: z.object({ runs: z.array(RunSummarySchema) }),
+  output: z.object({
+    runs: z.array(RunSummarySchema),
+    launches: z.array(z.object({
+      runId: z.string(),
+      playbook: z.string(),
+      projectId: z.string().nullable(),
+      workspaceId: z.string().nullable(),
+      managerAgentId: z.string().nullable(),
+      waiting: z.boolean(),
+      error: z.string().nullable(),
+    })).default([]),
+  }),
 });
 
 /** Marks a finished run as seen (opened from the Playbooks screen). */
@@ -400,10 +413,17 @@ export const listProjectManagersRpc = defineRpc({
   }),
 });
 
+export const workspaceExecutionsRpc = defineRpc({
+  // Keep the existing wire name for the project manager and Run Playbook pickers.
+  name: "project-manager.executions",
+  input: z.object({}),
+  output: z.object({ choices: z.array(z.object({ id: z.string(), label: z.string() })) }),
+});
+
 /** Resolves a registered project and creates or reuses its manager conversation. */
 export const openProjectManagerRpc = defineRpc({
   name: "project-manager.open",
-  input: z.object({ projectId: z.string() }),
+  input: z.object({ projectId: z.string(), executionId: z.string().optional() }),
   output: z.object({ projectId: z.string(), workspaceId: z.string(), agentId: z.string(), created: z.boolean() }),
 });
 

@@ -1,3 +1,4 @@
+import { workspaceExecutions } from "./server/workspace-executions";
 import { homedir } from "node:os";
 import { overviewSettings } from "./shared/overview-settings";
 import { indexBadges } from "./shared/workspace-badges";
@@ -43,6 +44,7 @@ import {
   listProjectPlaybooksManagersRpc,
   listProjectManagersRpc,
   openProjectManagerRpc,
+  workspaceExecutionsRpc,
   openProjectPlaybooksManagerRpc,
   restartProjectPlaybooksManagerRpc,
   saveProjectPlaybooksManagerAttachmentRpc,
@@ -261,9 +263,10 @@ export default function contribute(server: PluginServerContext) {
   handle(quotaLimitationRpc, async ({ workspaces }) => runtime.quotaLimitation(workspaces));
   handle(analyticsStateRpc, async ({ days, playbook, projectId, timeZone }) => runtime.analytics({ days, playbook, projectId, timeZone }));
   handle(overviewStateRpc, async () => {
+    const launches = await runtime.overviewLaunches();
     const all = store.list();
     const priorities = await runtime.priorityViews(all);
-    return { runs: all.filter((run) => !run.archivedAt).map((run) => summarizeRun(run, priorities.get(run.id) ?? null)) };
+    return { launches, runs: all.filter((run) => !run.archivedAt).map((run) => summarizeRun(run, priorities.get(run.id) ?? null)) };
   });
   handle(overviewBadgesRpc, async () => {
     const runs = store.list().filter((run) => !run.archivedAt);
@@ -326,7 +329,8 @@ export default function contribute(server: PluginServerContext) {
     return { queued: true };
   });
   handle(listProjectManagersRpc, async () => ({ managers: await runtime.projectManagerStatuses() }));
-  handle(openProjectManagerRpc, ({ projectId }) => runtime.openProjectManager(projectId));
+  handle(workspaceExecutionsRpc, async () => ({ choices: (await workspaceExecutions()).map(({ id, label }) => ({ id, label })) }));
+  handle(openProjectManagerRpc, ({ projectId, executionId }) => runtime.openProjectManager(projectId, executionId));
   handle(listProjectPlaybooksManagersRpc, async ({ workspaces }) => ({ projects: await runtime.projectManagerProjects(workspaces) }));
   handle(openProjectPlaybooksManagerRpc, ({ workspaceId }) => runtime.openProjectPlaybooksManager(workspaceId));
   handle(restartProjectPlaybooksManagerRpc, ({ workspaceId }) => runtime.restartProjectPlaybooksManager(workspaceId));
